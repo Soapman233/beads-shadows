@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { GRID_WIDTHS, COLOR_LIMITS } from "./config";
+import { GRID_WIDTHS, COLOR_LIMITS, BOARDS, type BoardId } from "./config";
 import {
   ref,
+  shallowRef,
   computed,
   nextTick,
   onMounted,
@@ -11,11 +12,13 @@ import {
 import {
   stats,
   canvasPoint,
+  foregroundCrop,
   isCurrent,
   rareColors,
   planMerge,
   COLOR_ALGORITHM,
   REFINED_ALGORITHM,
+  STANDARD_CANDIDATES,
   type Pattern,
 } from "./engine";
 import { type Project, parseProject } from "./project";
@@ -24,6 +27,10 @@ import {
   ProjectConflictError,
   type SavedProject,
 } from "./storage";
+import StudioHome from "./StudioHome.vue";
+import MakingGuide from "./MakingGuide.vue";
+import type { StudioTemplate } from "./studioTemplates";
+import { ArrowLeft, ArrowRight, FolderOpen, CheckCircle2, Hand, Download } from "@lucide/vue";
 import GridEditor from "./GridEditor.vue";
 import ProjectList from "./ProjectList.vue";
 import { useGeneration, isGenerationCancelled } from "./useGeneration";
@@ -35,11 +42,24 @@ import ColorReplace from "./ColorReplace.vue";
 import RegionPicker from "./RegionPicker.vue";
 import PalettePanel from "./PalettePanel.vue";
 import PixelArtImport from "./PixelArtImport.vue";
+import LiveBeadPreview from "./LiveBeadPreview.vue";
 import { DATABASE_PALETTES, PALETTES, DEFAULT_PALETTE_ID, getPalette, isDatabasePalette, loadDatabasePalette } from "./palettes/catalog";
 import { BUILD_INFO } from "./buildInfo";
 import { platformApi, type AccountSession } from "./platformApi";
-const props = defineProps<{ storage: ProjectStorage; session: AccountSession; disconnected: boolean }>();
+const props = defineProps<{ storage: ProjectStorage; session: AccountSession; disconnected: boolean; visible: boolean }>();
 const { getActiveProject, setActiveProject, saveProject, loadProject, listProjects, migrateDraft } = props.storage;
+const home = ref(true), making = ref(false);
+const projectFile = ref<HTMLInputElement>();
+function showHome() {
+  if (transitioning.value || initializing.value || uploading.value || processing.value || generating.value) return;
+  home.value = true;
+  making.value = false;
+  showProjects.value = false;
+}
+function resumeEditor() {
+  home.value = false;
+  void nextTick(drawAll);
+}
 const cloud = ref<SavedProject["cloud"]>();
 function preferredPalette() {
   const id = props.session.user?.preferredPalette;
@@ -49,11 +69,11 @@ const paletteId = ref(preferredPalette());
 const activePalette = computed(() => getPalette(paletteId.value));
 const paletteOptions = computed(() => [...DATABASE_PALETTES.values(), ...PALETTES]);
 const personalStock = ref(false);
-async function getStockCodes() {
+async function getStockCodes(signal?: AbortSignal) {
   if (!activePalette.value?.available) throw Error("所选色卡不可用，请先选择内置色卡或联网获取此版本");
   if (!personalStock.value || !isDatabasePalette(paletteId.value)) return undefined;
   if (props.disconnected) throw Error("库存需要联网核对，可取消「仅用已有色号」后生成");
-  const result = await api("/inventory/available-colors/" + paletteId.value.slice(3)) as { colors: { code: string }[] };
+  const result = await api("/inventory/available-colors/" + paletteId.value.slice(3), { signal }) as { colors: { code: string }[] };
   return result.colors.map(color => color.code);
 }
 const saveConflict = ref(false);
@@ -96,6 +116,11 @@ function openPrint() {
 }
 const generation = useGeneration(),
   generating = generation.busy;
+const previewGeneration = useGeneration();
+const previewPattern = shallowRef<Pattern>();
+const previewPanel = ref<HTMLElement>();
+const previewReady = ref(false), previewError = ref(""), previewRetry = ref(0);
+const previewPreset = ref(1);
 const printing = ref(false),
   blockSize = ref(29),
   extra = ref(0);
@@ -110,13 +135,22 @@ const image = ref<HTMLImageElement>(),
   box = ref<number[]>(),
   points = ref<{ x: number; y: number; label: number }[]>([]);
 const maskPast = ref<Uint8Array[]>([]);
-let maskStroke = false;
+const maskStroke = ref(false);
 let maskPointer: number | undefined;
 const maskRadius = ref(12);
 let maskLast: { x: number; y: number } | undefined;
 const showSelection = ref(true),
   advancedWidth = ref(64),
   advancedColors = ref(16);
+const selectedBoard = ref<BoardId | "">("");
+const previewRecipe = computed(() => selectedBoard.value
+  ? { n: selectedBoard.value, k: advancedColors.value }
+  : STANDARD_CANDIDATES[previewPreset.value]);
+const tuning = computed(() => ({
+  width: advancedWidth.value,
+  colors: advancedColors.value,
+  ...(selectedBoard.value ? { board: selectedBoard.value } : {}),
+}));
 const step = ref(1),
   selectionMode = ref("object"),
   tool = ref("box"),
@@ -130,7 +164,7 @@ const step = ref(1),
 const health = ref({ mode: "连接中", device: "", detail: "" }),
   mode = ref(""),
   timings = ref<Record<string, number>>({});
-const candidates = ref<{ label: string; pattern: Pattern }[]>([]),
+const candidates = ref<{ label: string; pattern: Pattern; board?: BoardId }[]>([]),
   pattern = ref<Pattern>(),
   locked = ref<string[]>([]),
   chosen = ref<string | null>(null),
@@ -207,19 +241,19 @@ function project(): Project {
     pitch: pitch.value,
     selectionMode: selectionMode.value,
     selectionDirty: selectionDirty.value,
-    tuning: { width: advancedWidth.value, colors: advancedColors.value },
+    tuning: tuning.value,
   });
 }
 let saveVersion = 0;
-function thumbnail() {
-  if (!image.value) return undefined;
+function thumbnail(im = image.value) {
+  if (!im) return undefined;
   const c = document.createElement("canvas");
   c.width = 80;
   c.height = 80;
-  const scale = Math.min(80 / image.value.width, 80 / image.value.height),
-    w = image.value.width * scale,
-    h = image.value.height * scale;
-  c.getContext("2d")!.drawImage(image.value, (80 - w) / 2, (80 - h) / 2, w, h);
+  const scale = Math.min(80 / im.width, 80 / im.height),
+    w = im.width * scale,
+    h = im.height * scale;
+  c.getContext("2d")!.drawImage(im, (80 - w) / 2, (80 - h) / 2, w, h);
   return c.toDataURL();
 }
 function queueSave() {
@@ -286,7 +320,7 @@ onBeforeUnmount(() => {
   revision.value++;
 });
 watch(
-  [advancedWidth, advancedColors, required, roi, paletteId, personalStock],
+  [advancedWidth, selectedBoard, advancedColors, required, roi, paletteId, personalStock],
   () => {
     generation.cancel();
     revision.value++;
@@ -309,6 +343,7 @@ watch(
     selectionMode,
     selectionDirty,
     advancedWidth,
+    selectedBoard,
     advancedColors,
     required,
     roi,
@@ -318,7 +353,7 @@ watch(
   { deep: true },
 );
 async function restore(p: Project, row?: SavedProject) {
-  maskStroke = false;
+  maskStroke.value = false;
   start = null;
   tool.value = "box";
   generation.cancel();
@@ -361,8 +396,11 @@ async function restore(p: Project, row?: SavedProject) {
   pattern.value = p.pattern;
   locked.value = p.locked;
   step.value = p.step;
+  home.value = false;
+  making.value = false;
   pitch.value = p.pitch;
   advancedWidth.value = p.tuning?.width ?? 64;
+  selectedBoard.value = p.tuning?.board ?? "";
   advancedColors.value = p.tuning?.colors ?? 16;
   selectionMode.value = p.selectionMode;
   selectionDirty.value = p.selectionDirty;
@@ -381,6 +419,7 @@ async function restore(p: Project, row?: SavedProject) {
   else autosave();
 }
 onMounted(() => {
+  const entryView = window.history.state?.beadLocalView;
   void checkVersion()
     .catch(
       () =>
@@ -399,8 +438,13 @@ onMounted(() => {
           rows.find((r) => !r.deleted);
       if (row && revision.value === 0) {
         const full = await loadProject(row.id);
-        if (revision.value === 0) await restore(full.project, full);
+        if (revision.value === 0) {
+          await restore(full.project, full);
+          // Fresh visits open the cover. Reloading an editing tab resumes its chart.
+          home.value = entryView !== "edit";
+        }
       }
+      if (entryView === "directory") showProjects.value = true;
     } catch {
       saveStatus.value = "草稿恢复失败，可打开已导出的项目";
     } finally {
@@ -466,7 +510,7 @@ async function importImage(f: File) {
       im = await loadImage(v.image);
     if (rev !== revision.value) return;
     maskPast.value = [];
-    maskStroke = false;
+    maskStroke.value = false;
     start = null;
     tool.value = "box";
     sourceUrl.value = v.image;
@@ -506,38 +550,117 @@ async function importAsNewProject(file: File, pixelArt: boolean) {
   try {
     settleTasks();
     await flushProject();
+    if (!["image/png","image/jpeg"].includes(file.type)) throw Error("请选择 JPG 或 PNG 图片");
+    if (file.size > 20 * 1024 * 1024) throw Error("图片请小于 20 MB");
     const form = new FormData(); form.append('file', file);
     const result = await api('/images', { method: 'POST', body: form });
-    await loadImage(result.image);
+    const imported = await loadImage(result.image);
     const now = Date.now();
     const p: Project = { schemaVersion: 2, source: result.image, normalization: result.normalization?.version,
       paletteId: paletteId.value, points: [], locked: [], step: 1, pitch: pitch.value,
       selectionMode: pixelArt ? 'whole' : 'object', selectionDirty: false,
-      tuning: { width: advancedWidth.value, colors: advancedColors.value } };
+      tuning: tuning.value };
     const name = pixelArt ? projectName.value + ' · 像素画' : file.name.replace(/\.[^.]+$/, '');
-    const row = { id: crypto.randomUUID(), name: name.slice(0, 80), createdAt: now, updatedAt: now, project: p };
+    const row = { id: crypto.randomUUID(), name: name.slice(0, 80), createdAt: now, updatedAt: now, thumbnail: thumbnail(imported), project: p };
     const savedRevision = await saveProject(row, 0);
     await restore(p, { ...row, revision: savedRevision });
-    if (pixelArt) {
-      whole();
-      await makeCandidates();
-    }
+    imageId.value = result.imageId;
+    error.value = "";
+    status.value = "已导入图片。可直接生成整图，也可以在原图上框选主体。";
+    if (pixelArt) whole();
     return true;
   } catch (e) { error.value = (e as Error).message; return false; }
   finally { transitioning.value = false; }
 }
+async function startTemplate(item: StudioTemplate) {
+  if (transitioning.value || uploading.value || processing.value || generating.value) return;
+  transitioning.value = true;
+  try {
+    settleTasks();
+    await flushProject();
+    const pat = clone(item.pattern);
+    const source = document.createElement("canvas");
+    source.width = pat.width;
+    source.height = pat.height;
+    const ctx = source.getContext("2d")!;
+    const colors = new Map(pat.palette.map(c => [c.code, c.hex]));
+    pat.cells.forEach((code, i) => {
+      if (!code) return;
+      ctx.fillStyle = colors.get(code)!;
+      ctx.fillRect(i % pat.width, Math.floor(i / pat.width), 1, 1);
+    });
+    const now = Date.now();
+    const p: Project = {
+      schemaVersion: 2, paletteId: pat.paletteId, pattern: pat, source: source.toDataURL(),
+      mask: encodeMask(Uint8Array.from(pat.cells, c => c ? 1 : 0), pat.width, pat.height),
+      points: [], locked: [], step: 3, pitch: 2.6, selectionMode: "whole", selectionDirty: false,
+    };
+    const row = { id: crypto.randomUUID(), name: item.title, createdAt: now, updatedAt: now,
+      thumbnail: p.source, project: p };
+    const saved = await saveProject(row, 0);
+    await restore(p, { ...row, revision: saved });
+    status.value = "模板已存为独立项目";
+    error.value = "";
+  } catch (e) { error.value = (e as Error).message; }
+  finally { transitioning.value = false; }
+}
 const adoptPixelArt = (file: File) => importAsNewProject(file, true);
+function wholeImageMask(pixels: Uint8ClampedArray) {
+  const selection = new Uint8Array(pixels.length / 4);
+  for (let i = 0; i < selection.length; i++) selection[i] = pixels[i * 4 + 3] >= 128 ? 1 : 0;
+  return selection;
+}
+const previewVisible = computed(() => props.visible && !home.value && !showProjects.value && step.value === 1);
+const previewEnabled = computed(() => previewVisible.value && !initializing.value &&
+  !transitioning.value && !uploading.value && !processing.value && !generating.value &&
+  !selectionDirty.value && !maskStroke.value);
+watch([previewEnabled, image, mask, maskUrl, paletteId, () => activePalette.value?.available,
+  personalStock, () => personalStock.value && props.disconnected, previewRecipe, previewRetry],
+  ([enabled, source], previous, onCleanup) => {
+    previewReady.value = false;
+    previewError.value = "";
+    if (!previewVisible.value || source !== previous[1]) previewPattern.value = undefined;
+    if (!enabled || !source) return;
+    const selection = mask.value, palette = paletteId.value, { n, k } = previewRecipe.value;
+    const controller = new AbortController();
+    const delay = setTimeout(async () => {
+      try {
+        const stock = await getStockCodes(controller.signal);
+        if (controller.signal.aborted) return;
+        const pixels = rgba();
+        const result = await previewGeneration.runPreview(pixels, selection ?? wholeImageMask(pixels),
+          source.width, source.height, n, k, palette, stock);
+        if (!controller.signal.aborted) {
+          previewPattern.value = result;
+          previewReady.value = true;
+        }
+      } catch (e) {
+        if (!controller.signal.aborted && !isGenerationCancelled(e)) previewError.value = (e as Error).message;
+      }
+    }, 140);
+    onCleanup(() => {
+      clearTimeout(delay);
+      controller.abort();
+      previewGeneration.cancel();
+    });
+  }, { immediate: true });
+async function generateFromPreview() {
+  if (!image.value || uploading.value || processing.value || selectionDirty.value || maskStroke.value || generating.value) return;
+  if (!mask.value) whole();
+  await makeCandidates();
+}
+function jumpToPreview() {
+  previewPanel.value?.focus({ preventScroll: true });
+  previewPanel.value?.scrollIntoView({ block: "start" });
+}
 function whole() {
   maskPast.value = [];
   generation.cancel();
   revision.value++;
   clearTimeout(timer);
   selectionMode.value = "whole";
-  const d = rgba(),
-    im = image.value!;
-  mask.value = Uint8Array.from({ length: im.width * im.height }, (_, i) =>
-    d[i * 4 + 3] >= 128 ? 1 : 0,
-  );
+  const im = image.value!;
+  mask.value = wholeImageMask(rgba());
   maskUrl.value = encodeMask(mask.value, im.width, im.height);
   selectionDirty.value = false;
   candidates.value = [];
@@ -705,12 +828,12 @@ function maskUndo() {
   drawAll();
 }
 function down(e: PointerEvent) {
-  if (e.button !== 0 || !e.isPrimary || transitioning.value || maskStroke)
+  if (e.button !== 0 || !e.isPrimary || transitioning.value || maskStroke.value)
     return;
   if (tool.value.startsWith("mask-") && mask.value) {
     maskPast.value.push(mask.value.slice());
     if (maskPast.value.length > 10) maskPast.value.shift();
-    maskStroke = true;
+    maskStroke.value = true;
     maskPointer = e.pointerId;
     maskLast = undefined;
     selectionDirty.value = false;
@@ -738,7 +861,7 @@ function down(e: PointerEvent) {
 }
 function move(e: PointerEvent) {
   if (!e.isPrimary) return;
-  if (!maskStroke && !start && tool.value.startsWith("mask-") && image.value) {
+  if (!maskStroke.value && !start && tool.value.startsWith("mask-") && image.value) {
     drawSource();
     const c = sourceCanvas.value!,
       p = pos(e),
@@ -749,8 +872,8 @@ function move(e: PointerEvent) {
     x.arc(p.x, p.y, maskRadius.value, 0, Math.PI * 2);
     x.stroke();
   }
-  if (maskStroke && e.pointerId !== maskPointer) return;
-  if (maskStroke) {
+  if (maskStroke.value && e.pointerId !== maskPointer) return;
+  if (maskStroke.value) {
     maskPaint(e);
     return;
   }
@@ -766,10 +889,10 @@ function move(e: PointerEvent) {
 }
 function up(e?: PointerEvent) {
   if (e && !e.isPrimary) return;
-  if (maskStroke && e && e.pointerId !== maskPointer) return;
-  if (maskStroke) {
+  if (maskStroke.value && e && e.pointerId !== maskPointer) return;
+  if (maskStroke.value) {
     maskPointer = undefined;
-    maskStroke = false;
+    maskStroke.value = false;
     if (maskFrame) {
       cancelAnimationFrame(maskFrame);
       maskFrame = 0;
@@ -924,7 +1047,10 @@ async function makeCandidates() {
       im = image.value!;
     const codes = await getStockCodes();
     if (rev !== revision.value) return;
-    const out = await generation.run(rgba(), mask.value, im.width, im.height, false, advancedWidth.value, advancedColors.value, undefined, paletteId.value, codes);
+    const out = await generation.run(
+      rgba(), mask.value, im.width, im.height, !!selectedBoard.value,
+      selectedBoard.value || advancedWidth.value, advancedColors.value, undefined, paletteId.value, codes,
+    );
     if (rev !== revision.value) return;
     candidates.value = out;
     timings.value = { ...timings.value, candidatesMs: performance.now() - t };
@@ -943,34 +1069,14 @@ function drawCandidates() {
     .forEach((c, i) => paint(c, candidates.value[i].pattern, 6));
   document
     .querySelectorAll<HTMLCanvasElement>(".candidate canvas.original-preview")
-    .forEach((c, i) => drawOriginal(c, candidates.value[i].pattern));
+    .forEach((c, i) => drawOriginal(c, candidates.value[i].pattern, !candidates.value[i].board));
 }
-function drawOriginal(c: HTMLCanvasElement, p: Pattern) {
+function drawOriginal(c: HTMLCanvasElement, p: Pattern, padded: boolean) {
   const im = image.value,
     m = mask.value;
   if (!im || !m) return;
   const d = rgba();
-  let x0 = im.width,
-    y0 = im.height,
-    x1 = -1,
-    y1 = -1;
-  for (let y = 0; y < im.height; y++)
-    for (let x = 0; x < im.width; x++)
-      if (m[y * im.width + x] && d[(y * im.width + x) * 4 + 3]) {
-        x0 = Math.min(x0, x);
-        y0 = Math.min(y0, y);
-        x1 = Math.max(x1, x);
-        y1 = Math.max(y1, y);
-      }
-  if (x1 < 0) return;
-  const pad = Math.max(
-    1,
-    Math.round(Math.max(x1 - x0 + 1, y1 - y0 + 1) * 0.025),
-  );
-  x0 = Math.max(0, x0 - pad);
-  y0 = Math.max(0, y0 - pad);
-  x1 = Math.min(im.width, x1 + pad + 1);
-  y1 = Math.min(im.height, y1 + pad + 1);
+  const [x0, y0, x1, y1] = foregroundCrop(d, im.width, im.height, m, padded);
   const tmp = document.createElement("canvas");
   tmp.width = im.width;
   tmp.height = im.height;
@@ -1001,7 +1107,7 @@ async function customCandidate() {
       im.width,
       im.height,
       true,
-      advancedWidth.value,
+      selectedBoard.value || advancedWidth.value,
       advancedColors.value,
       undefined,
       paletteId.value,
@@ -1009,6 +1115,7 @@ async function customCandidate() {
     );
     if (rev !== revision.value) return;
     candidates.value = result;
+    error.value = "";
     timings.value = { ...timings.value, customMs: performance.now() - t };
     await nextTick();
     drawCandidates();
@@ -1049,7 +1156,7 @@ async function detailCandidate() {
       im.width,
       im.height,
       true,
-      advancedWidth.value,
+      selectedBoard.value || advancedWidth.value,
       advancedColors.value,
       { required: required.value, roi: roi.value, weight: 3 },
       paletteId.value,
@@ -1057,6 +1164,7 @@ async function detailCandidate() {
     );
     if (rev !== revision.value) return;
     candidates.value = out;
+    error.value = "";
     await nextTick();
     drawCandidates();
   } catch (e) {
@@ -1065,8 +1173,8 @@ async function detailCandidate() {
   }
 }
 async function choose(p: Pattern) {
+  if (pattern.value && !(await allowReplace())) return;
   gridSelection.value = null;
-  if (!(await allowReplace())) return;
   pattern.value = clone(p);
   locked.value = [];
   dirty.value = false;
@@ -1096,7 +1204,8 @@ function undo(redo = false) {
   const s = JSON.parse(v);
   pattern.value = s.pattern;
   locked.value = s.locked;
-  chosen.value = s.pattern.palette[0]?.code ?? null;
+  if (chosen.value !== null && !pattern.value!.palette.some(c => c.code === chosen.value))
+    chosen.value = pattern.value!.palette[0]?.code ?? null;
   merge.value = undefined;
   dirty.value = true;
 }
@@ -1138,6 +1247,9 @@ function download(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 1000);
 }
+function fileStem() {
+  return projectName.value.replace(/[<>:"/\\|?*]/g, "_").trim().replace(/[. ]+$/, "") || "豆影图纸";
+}
 function exportCSV() {
   if (pattern.value)
     download(
@@ -1147,21 +1259,25 @@ function exportCSV() {
           type: "text/csv;charset=utf-8",
         },
       ),
-      "materials.csv",
+      fileStem() + " - 材料.csv",
     );
 }
 function exportPNG() {
   if (!pattern.value) return;
   const c = document.createElement("canvas");
   paint(c, clone(pattern.value), 30, true, projectName.value);
-  c.toBlob((b) => b && download(b, "bead-pattern-v2.png"));
+  const name = fileStem() + " - 图纸.png";
+  c.toBlob(b => {
+    if (b) download(b, name);
+    else error.value = "导出 PNG 失败，请重试";
+  });
 }
 function exportProject() {
   download(
     new Blob([JSON.stringify({ ...project(), statistics: count.value })], {
       type: "application/json",
     }),
-    "bead-project-v2.json",
+    fileStem() + ".json",
   );
 }
 async function openProject(e: Event) {
@@ -1218,6 +1334,7 @@ async function flushProject() {
   } else await saveSerial;
 }
 async function openDirectory() {
+  if (transitioning.value || initializing.value || uploading.value || processing.value || generating.value) return;
   try {
     await flushProject();
     showProjects.value = true;
@@ -1240,6 +1357,7 @@ async function switchProject(row: SavedProject) {
       await restore(latest.project, latest);
     }
     showProjects.value = false;
+    resumeEditor();
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -1250,7 +1368,7 @@ async function newProject() {
   if (transitioning.value) return;
   transitioning.value = true;
   try {
-    maskStroke = false;
+    maskStroke.value = false;
     start = null;
     tool.value = "box";
     settleTasks();
@@ -1279,6 +1397,7 @@ async function newProject() {
     projectName.value = "未命名";
     paletteId.value = preferredPalette();
     advancedWidth.value = 64;
+    selectedBoard.value = "";
     advancedColors.value = 16;
     pitch.value = 2.6;
     chosen.value = null;
@@ -1293,6 +1412,8 @@ async function newProject() {
     saveStatus.value = "未保存";
     setActiveProject(projectId.value);
     createdAt.value = Date.now();
+    home.value = true;
+    making.value = false;
     showProjects.value = false;
     clearTimeout(saveTimer);
     await nextTick();
@@ -1304,6 +1425,7 @@ async function newProject() {
   }
 }
 async function go(n: number) {
+  making.value = false;
   step.value = n;
   await nextTick();
   drawAll();
@@ -1359,30 +1481,38 @@ async function rememberCloud(id: string, server: NonNullable<SavedProject["cloud
   await flushProject();
 }
 const importExternal = (file: File) => importAsNewProject(file, false);
-defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud, adoptPixelArt, importExternal });
+const workspaceView = computed(() => showProjects.value ? "directory" : home.value ? "home" : "edit");
+watch([workspaceView, initializing], ([view, loading]) => {
+  if (!loading && !new URL(location.href).searchParams.has("view")) {
+    window.history.replaceState({ ...window.history.state, beadLocalView: view }, "");
+  }
+});
+watch(workspaceView, () => {
+  if (!initializing.value && document.getElementById("studio-content")?.getClientRects().length) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+}, { flush: "post" });
+defineExpose({ workspaceView, showHome, openDirectory, flushProject, currentSnapshot, openAccountProject, rememberCloud, adoptPixelArt, importExternal });
 </script>
 <template>
-  <header :inert="initializing || transitioning || showProjects || uploading">
-    <a class="brand" href="/">豆影</a
-    ><button @click="openDirectory">项目</button
-    ><button v-if="sourceUrl || pattern" @click="exportProject">下载项目</button
-    ><button v-if="saveConflict" @click="saveAsCopy">另存副本</button>
-    <span class="project-title">{{ projectName }}</span>
-    <span class="runtime">{{ saveStatus }}</span
-    ><span v-if="session.user && cloud" class="cloud-state">{{ cloud.pending ? "待同步到账号" : "账号版本 " + cloud.revision }}</span
-    ><label class="upload"
-      >打开项目<input
-        aria-label="打开项目"
-        type="file"
-        accept="application/json,.json"
-        :disabled="uploading || processing"
-        @change="openProject"
-    /></label>
-  </header>
-  <main :inert="initializing || transitioning || uploading">
+  <input ref="projectFile" class="visually-hidden" tabindex="-1" aria-label="打开项目" type="file" accept="application/json,.json" @change="openProject"/>
+  <main id="studio-content" tabindex="-1" class="studio-main" :class="{ 'design-workspace': !home || showProjects }" :aria-busy="initializing || transitioning || uploading" :inert="initializing || transitioning || uploading">
     <div v-if="initializing" class="notice" role="status">正在恢复项目…</div>
     <div v-if="versionMessage" class="notice" role="status">{{ versionMessage }} <button @click="refreshVersion">保存并刷新</button></div>
-    <div v-if="!showProjects" class="palette-choice">
+    <div v-if="error" role="alert" class="error">{{ error }} <button v-if="saveConflict" @click="saveAsCopy">另存副本</button></div>
+    <StudioHome v-if="home && !showProjects" :busy="initializing || transitioning || uploading"
+      :resume="sourceUrl || pattern ? projectName : undefined" @resume="resumeEditor" @directory="openDirectory"
+      @upload="importExternal" @sample="startTemplate" @project="projectFile?.click()"/>
+    <div v-if="!home && !showProjects" class="editor-title">
+      <div><button class="back-link" @click="showHome"><ArrowLeft :size="14"/> 工作台</button><h1>{{ projectName }}</h1></div>
+      <div class="editor-file-actions">
+        <span class="save-state" role="status"><CheckCircle2 :size="14"/> {{ saveStatus }}</span>
+        <span v-if="session.user && cloud" class="cloud-state">{{ cloud.pending ? "待同步到账号" : "账号版本 " + cloud.revision }}</span>
+        <button @click="projectFile?.click()"><FolderOpen :size="15"/> 打开项目</button>
+        <button v-if="sourceUrl || pattern" @click="exportProject"><Download :size="15"/> 备份项目</button>
+      </div>
+    </div>
+    <div v-if="!home && !showProjects && !making" class="palette-choice">
       <label>生成色卡 <select v-model="paletteId" aria-label="生成色卡"><option v-if="!activePalette" :value="paletteId" disabled>历史色卡 · 暂不可用</option><option v-for="p in paletteOptions" :key="p.id" :value="p.id" :disabled="!p.available">{{ p.name }} · {{ p.colors.length }} 色</option></select></label>
       <span v-if="activePalette?.available">{{ activePalette.info.series }}<template v-if="isDatabasePalette(paletteId) && (activePalette.cached || disconnected)"> · 本机缓存</template></span>
       <template v-else>
@@ -1406,25 +1536,26 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
         }
       "
     />
-    <div :inert="showProjects">
+    <div v-show="!home && !showProjects">
       <div v-if="generating" class="notice">
         正在生成… <button @click="generation.cancel">取消</button>
       </div>
-      <nav class="steps">
+      <nav v-show="!making" class="steps" aria-label="制图步骤">
         <button
           v-for="(s, i) in ['图片与主体', '图纸方案', '编辑与保存']"
           :class="{ active: step === i + 1 }"
+          :aria-current="step === i + 1 ? 'step' : undefined"
           :disabled="
-            (i === 1 && (!mask || selectionDirty || processing)) ||
+            (i === 1 && (!image || selectionDirty || processing || maskStroke || generating)) ||
             (i === 2 && !pattern)
           "
-          @click="i === 1 ? makeCandidates() : go(i + 1)"
+          @click="i === 1 ? generateFromPreview() : go(i + 1)"
         >
-          {{ i + 1 }} · {{ s }}
+          <small>0{{ i + 1 }}</small>{{ s }}
         </button>
       </nav>
       <p
-        v-if="step === 3 && pattern && ![COLOR_ALGORITHM, REFINED_ALGORITHM, CONSTRAINED_ALGORITHM].some(v => v === pattern?.algorithm)"
+        v-if="step === 3 && pattern && !making && pattern.algorithm !== 'studio-template-v1' && ![COLOR_ALGORITHM, REFINED_ALGORITHM, CONSTRAINED_ALGORITHM].some(v => v === pattern?.algorithm)"
         class="palette-note"
       >
         旧版配色，可在「图纸方案」重新生成。
@@ -1440,15 +1571,16 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
         <button @click="confirmReplace(false)">取消</button
         ><button class="primary" @click="confirmReplace(true)">继续替换</button>
       </div>
-      <div class="notice" role="status">
+      <div v-show="!making" class="notice" role="status">
         {{ processing ? "正在提取…" : status }}
       </div>
-      <div v-if="error" role="alert" class="error">{{ error }}</div>
+
       <PixelArtImport v-if="step === 1 && sourceUrl" :key="projectId" :source="sourceUrl" :busy="uploading || processing || generating || transitioning" @adopt="adoptPixelArt" />
-      <section v-show="step === 1" class="workspace">
+      <section v-show="step === 1" class="workspace source-workspace">
         <div class="panel">
           <div class="panel-heading">
             <h2>图片</h2>
+            <a v-if="image" href="#bead-preview" class="preview-jump" @click.prevent="jumpToPreview">查看成品预览 ↓</a>
             <label class="upload"
               >＋ 导入图片<input
                 aria-label="导入图片"
@@ -1532,17 +1664,46 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
             <p v-if="!image">导入 JPG / PNG</p>
           </div>
         </div>
-        <aside class="panel settings">
-          <div class="panel-heading"><h2>主体预览</h2></div>
-          <div class="subject-preview checker">
-            <canvas ref="subjectCanvas"></canvas>
+        <aside id="bead-preview" ref="previewPanel" class="panel settings proof-settings" tabindex="-1" aria-labelledby="bead-preview-title">
+          <div class="panel-heading">
+            <h2 id="bead-preview-title">成品预览</h2>
+            <span v-if="image" class="preview-scope">{{ selectionDirty || processing || maskStroke ? "选区待确认" : mask ? "当前选区" : "整图试览" }}</span>
           </div>
+          <div class="preview-body">
+            <div v-if="image" class="preview-recipe">
+              <label v-if="!selectedBoard">预览方案
+                <select v-model.number="previewPreset" aria-label="预览方案">
+                  <option v-for="(recipe, index) in STANDARD_CANDIDATES" :key="recipe.n" :value="index">
+                    {{ recipe.label }} · {{ recipe.n }} 格 / {{ recipe.k }} 色
+                  </option>
+                </select>
+              </label>
+              <span v-else>{{ BOARDS[selectedBoard].label }} · 平滑 · 最多 {{ advancedColors }} 色</span>
+            </div>
+            <LiveBeadPreview v-if="previewPattern" v-show="previewReady" :pattern="previewPattern" />
+            <div v-if="!previewReady" class="preview-placeholder" role="status" aria-live="polite">
+              <span class="preview-beads" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+              <p v-if="!image">导入图片后，在这里查看拼豆成品。</p>
+              <p v-else-if="uploading || transitioning">正在读取图片…</p>
+              <p v-else-if="processing">主体提取完成后将更新预览。</p>
+              <p v-else-if="maskStroke">松开画笔即可查看修补效果。</p>
+              <p v-else-if="selectionDirty">请在原图上框选主体，或选择「整张图片」。</p>
+              <template v-else-if="previewError">
+                <p>{{ previewError }}</p><button type="button" @click="previewRetry++">重新预览</button>
+              </template>
+              <p v-else>{{ generating ? "正在生成图纸…" : "正在排列拼豆…" }}</p>
+            </div>
+          </div>
+          <details v-show="mask && !selectionDirty" class="preview-selection">
+            <summary>检查主体选区</summary>
+            <div class="subject-preview checker"><canvas ref="subjectCanvas" aria-label="选区透明背景预览"></canvas></div>
+          </details>
           <button
             class="primary generate"
-            :disabled="!mask || selectionDirty || uploading || processing"
-            @click="makeCandidates"
+            :disabled="!image || selectionDirty || uploading || processing || generating || maskStroke"
+            @click="generateFromPreview"
           >
-            生成图纸
+            生成图纸 <ArrowRight :size="15"/>
           </button>
         </aside>
       </section>
@@ -1560,7 +1721,15 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
         <p class="palette-note">{{ candidates[0]?.pattern.paletteName }}</p>
         <details class="advanced">
           <summary>自定义</summary>
-          <label
+          <label>豆板布局
+            <select v-model="selectedBoard">
+              <option value="">指定图纸宽度</option>
+              <option v-for="(board, id) in BOARDS" :value="id" :key="id">
+                {{ board.label }} · {{ board.width }} × {{ board.height }} 格
+              </option>
+            </select>
+          </label>
+          <label v-if="!selectedBoard"
             >宽度
             <select v-model.number="advancedWidth">
               <option v-for="n in GRID_WIDTHS" :value="n">{{ n }} 格</option>
@@ -1570,7 +1739,8 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
             <select v-model.number="advancedColors">
               <option v-for="n in COLOR_LIMITS" :value="n">{{ n }} 色</option>
             </select></label
-          ><button @click="customCandidate">生成对比</button>
+          ><button :disabled="generating || processing || uploading || selectionDirty" @click="customCandidate">{{ generating ? "生成中…" : "生成对比" }}</button>
+          <p v-if="selectedBoard">按有效前景等比例适配所选豆板，实际占用格数随图像比例变化。</p>
           <details>
             <summary>细节保护（实验）</summary>
             <RegionPicker v-if="sourceUrl" :key="projectId" :source="sourceUrl" :model-value="roiDraft" @update:model-value="roiDraft = $event; roiDraftChanged = true" />
@@ -1625,6 +1795,7 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
               </div>
             </div>
             <p>{{ c.pattern.width }} × {{ c.pattern.height }} 格</p>
+            <small v-if="c.board">{{ BOARDS[c.board].label }} · 最多 {{ c.pattern.colorLimit }} 色</small>
             <b
               >{{ stats(c.pattern.cells).total }} 颗 ·
               {{ Object.keys(stats(c.pattern.cells).counts).length }} 色</b
@@ -1637,10 +1808,12 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
           </button>
         </div>
       </section>
-      <section v-if="step === 3 && pattern" class="panel result">
+      <MakingGuide v-if="step === 3 && pattern && making" :key="projectId" :pattern="pattern" :project-id="projectId" :storage="storage" @close="making = false"/>
+      <section v-if="step === 3 && pattern && !making" class="panel result">
         <div class="panel-heading">
           <h2>编辑图纸</h2>
           <div class="export">
+            <button class="making-action" @click="making = true"><Hand :size="15"/> 逐颗制作</button>
             <button :disabled="!past.length" @click="undo()">撤销</button
             ><button :disabled="!future.length" @click="undo(true)">重做</button
             ><button @click="exportProject">下载项目</button
@@ -1656,9 +1829,8 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
             {{ Object.keys(count.counts).length }} 色</span
           ><span>{{ pattern.paletteName }}</span
           ><span
-            >取色：{{
-              pattern.sampling === "dominant" ? "保留色块" : "平滑过渡"
-            }}</span
+            >{{ pattern.algorithm === "studio-template-v1" ? "原创模板" : "取色 · " + (
+              pattern.sampling === "dominant" ? "保留色块" : "平滑过渡") }}</span
           >
         </div>
         <details class="advanced">
@@ -1690,6 +1862,8 @@ defineExpose({ flushProject, currentSnapshot, openAccountProject, rememberCloud,
             :chosen="chosen"
             @pick="chosen = $event"
             @stroke="applyStroke"
+            @undo="undo()"
+            @redo="undo(true)"
           />
           <PalettePanel :key="projectId" :pattern="pattern" :chosen="chosen" :locked="locked" @choose="chosen = $event" @lock="lock" />
         </div>

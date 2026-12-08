@@ -225,7 +225,25 @@ export function createProjectStorage(suffix = "") {
       localStorage.setItem(activeKey, id);
     } catch {}
   }
-  return { storeDraft, readDraft, saveProject, listProjects, loadProject, migrateDraft, getActiveProject, setActiveProject };
+  // One transaction reads and writes a chart's marks so two tabs can mark different beads safely.
+  function makingMarks(id: string, chart: string, change?: { index: number; done: boolean }) {
+    const key = ["making", id, chart];
+    return transaction<number[]>(["resources"], change ? "readwrite" : "readonly", (t, set) => {
+      const store = t.objectStore("resources");
+      const request = store.get(key);
+      request.onsuccess = () => {
+        const marks = new Set<number>(request.result ?? []);
+        if (change) {
+          if (change.done) marks.add(change.index);
+          else marks.delete(change.index);
+          if (marks.size) store.put([...marks], key);
+          else store.delete(key);
+        }
+        set([...marks]);
+      };
+    });
+  }
+  return { storeDraft, readDraft, saveProject, listProjects, loadProject, migrateDraft, getActiveProject, setActiveProject, makingMarks };
 }
 export type ProjectStorage = ReturnType<typeof createProjectStorage>;
 export const { storeDraft, readDraft, saveProject, listProjects, loadProject, migrateDraft, getActiveProject, setActiveProject } = createProjectStorage();

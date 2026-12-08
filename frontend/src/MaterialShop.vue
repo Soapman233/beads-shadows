@@ -80,6 +80,7 @@ async function checkout(planId?: string) {
     throw e;
   }
   sessionStorage.removeItem(pendingKey);
+  tab.value = "orders";
   await refresh();
 }
 async function orderAction(order: Order, action: string, admin = false, body?: unknown) {
@@ -101,17 +102,19 @@ async function createPlan() {
   <section class="platform-panel panel">
     <h2>材料商城</h2>
     <p>{{ simulation ? "模拟交易环境 · 不产生扣款" : "商品目录 · 交易暂未启用" }}</p>
-    <div class="platform-tools">
-      <button :disabled="busy" @click="work(() => setTab('shop'))">商品与购物车</button>
-      <button :disabled="busy" @click="work(() => setTab('orders'))">订单与会员</button>
-      <button v-if="session.user?.role === 'admin'" :disabled="busy" @click="work(() => setTab('manage'))">商城管理</button>
+    <div class="platform-tools platform-tabs">
+      <button :aria-pressed="tab === 'shop'" :disabled="busy" @click="work(() => setTab('shop'))">商品与购物车</button>
+      <button :aria-pressed="tab === 'orders'" :disabled="busy" @click="work(() => setTab('orders'))">订单与会员</button>
+      <button v-if="session.user?.role === 'admin'" :aria-pressed="tab === 'manage'" :disabled="busy" @click="work(() => setTab('manage'))">商城管理</button>
     </div>
     <template v-if="tab === 'shop'">
-      <div v-for="row in skus" :key="row.id" class="platform-tools">
-        <span :style="{background:row.hex,width:'1rem',height:'1rem',border:'1px solid #99a99e'}"></span>
-        <strong>{{ row.title }}</strong><span>{{ row.brand }} {{ row.code }} · {{ row.piecesPerPack }} 颗/包 · {{ price(row.priceCents) }} · 余 {{ row.availablePacks }} 包</span>
+      <p v-if="!skus.length && !busy && !error" class="platform-empty">暂无上架材料。</p>
+      <div class="sku-grid"><article v-for="row in skus" :key="row.id" class="sku-card">
+        <span class="sku-swatch" :style="{'--bead-color':row.hex}" aria-hidden="true"></span>
+        <strong>{{ row.title }}</strong><small>{{ row.brand }} {{ row.code }} · {{ row.piecesPerPack }} 颗/包</small>
+        <span class="sku-price">{{ price(row.priceCents) }} <small>余 {{ row.availablePacks }} 包</small></span>
         <button :disabled="busy || !row.availablePacks" @click="work(() => changeQuantity(row.id, (cart.items.find(item => item.id === row.id)?.packs ?? 0) + 1))">加一包</button>
-      </div>
+      </article></div>
       <h3>缺料转购物车</h3>
       <form class="platform-tools" @submit.prevent="work(calculate)">
         <label>项目 <select v-model="projectId" @change="checked = undefined; shortage = []"><option v-for="row in projects" :key="row.id" :value="row.id">{{ row.name }}</option></select></label>
@@ -121,12 +124,13 @@ async function createPlan() {
       <p v-for="row in shortage" :key="row.code">{{ row.code }} 缺 {{ row.beadsNeeded }} 颗 · {{ row.packs ? row.packs + " 包" : "无同色商品" }}{{ row.skuId && !row.canAdd ? " · 库存不足" : "" }}</p>
       <button v-if="checked && shortage.some(row => row.canAdd)" :disabled="busy" @click="work(addShortage)">加入可备料商品</button>
       <h3>购物车</h3>
-      <div v-for="row in cart.items" :key="row.id" class="platform-tools">
+      <p v-if="!cart.items.length && !busy && !error" class="platform-empty">购物车为空，选择色号后可按包添加。</p>
+      <div v-for="row in cart.items" :key="row.id" class="platform-tools platform-row">
         <span>{{ row.title }} × {{ row.packs }}</span>
         <button :disabled="busy" @click="work(() => changeQuantity(row.id, row.packs - 1))">减一包</button>
         <button :disabled="busy" @click="work(() => changeQuantity(row.id, 0))">移除</button>
       </div>
-      <p>合计 {{ price(cart.totalCents) }}</p>
+      <p v-if="cart.items.length">合计 <strong>{{ price(cart.totalCents) }}</strong></p>
       <button v-if="simulation" class="primary" :disabled="busy || !cart.items.length" @click="work(() => checkout())">创建模拟订单</button>
     </template>
     <template v-if="tab === 'manage'">
@@ -140,7 +144,7 @@ async function createPlan() {
         <label>可售包数 <input v-model.number="sku.availablePacks" type="number" min="0" required /></label>
         <button :disabled="busy">保存商品</button>
       </form>
-      <div v-for="row in skus" :key="row.id" class="platform-tools">
+      <div v-for="row in skus" :key="row.id" class="platform-tools platform-row">
         <span>{{ row.title }}</span>
         <label>可售包数 <input v-model.number="row.availablePacks" type="number" min="0" /></label>
         <label>单价（分） <input v-model.number="row.priceCents" type="number" min="1" /></label>
@@ -163,8 +167,8 @@ async function createPlan() {
     </template>
     <template v-if="tab === 'orders' || tab === 'manage'">
       <h3>订单</h3>
-      <p v-if="!orders.length">暂无订单</p>
-      <div v-for="row in orders" :key="row.id" class="platform-tools">
+      <p v-if="!orders.length && !busy && !error" class="platform-empty">暂无订单。</p>
+      <div v-for="row in orders" :key="row.id" class="platform-tools platform-row">
         <strong>{{ price(row.totalCents) }} · {{ states[row.status] ?? row.status }}</strong>
         <span v-for="item in row.items" :key="item.title">{{ item.title }} × {{ item.packs }}</span>
         <span v-if="row.trackingReference">{{ row.trackingReference }}</span>
@@ -180,7 +184,7 @@ async function createPlan() {
     <template v-if="tab === 'orders'">
       <h3>会员权益</h3>
       <p v-for="row in memberships" :key="row.id">{{ row.plan.title }} · {{ row.active ? "有效" : "失效" }} · {{ row.expiresAt }}</p>
-      <div v-for="row in plans" :key="row.id" class="platform-tools">
+      <div v-for="row in plans" :key="row.id" class="platform-tools platform-row">
         <strong>{{ row.title }} · {{ row.durationDays }} 天 · {{ price(row.priceCents) }}</strong><span>{{ row.benefits.join("、") }}</span>
         <button v-if="simulation" :disabled="busy" @click="work(() => checkout(row.id))">创建会员模拟订单</button>
       </div>
@@ -188,3 +192,11 @@ async function createPlan() {
     <p v-if="error" role="status">{{ error }}</p>
   </section>
 </template>
+
+<style scoped>
+.sku-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr));gap:12px}
+.sku-card {display:grid;gap:8px;padding:15px;border:1px solid #d9ded2;border-radius:12px;background:#fbfbf3}
+.sku-card strong {font-size:16px}.sku-card small{color:#586b61}
+.sku-swatch {display:block;height:58px;border-radius:5px;background-color:#efefe6;background-image:radial-gradient(circle,transparent 1.8px,var(--bead-color) 2px 5px,transparent 5.3px);background-position:center;background-size:13px 13px}
+.sku-price{font-size:17px;font-weight:650}.sku-price small{font-size:12px;font-weight:400}
+</style>

@@ -62,7 +62,7 @@ onBeforeUnmount(() => { disposed = true; controller.abort(); if (preview.value) 
       <figure><figcaption>原图</figcaption><img :src="source" alt="原照片" /></figure>
       <figure><figcaption>像素画</figcaption><img v-if="preview" :src="preview" alt="待采用的像素画" @error="file = undefined; message = '图片无法预览，请重新选择'" /><p v-else>尚未导入</p></figure>
     </div>
-    <button class="primary" :disabled="busy || aiBusy || !file" @click="file && emit('adopt', file)">另存并生成图纸</button>
+    <button class="primary" :disabled="busy || aiBusy || !file" @click="file && emit('adopt', file)">另存并预览拼豆</button>
     <span role="status">{{ message }}</span>
     <details><summary>重绘提示词</summary><textarea readonly :value="prompt" aria-label="重绘提示词" /></details>
   </details>

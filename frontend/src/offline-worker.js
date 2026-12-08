@@ -12,6 +12,7 @@ function goodResponse(path, response) {
   if (path.endsWith('.js')) return /^(?:text|application)\/javascript\b/.test(mime);
   if (path.endsWith('.css')) return mime.startsWith('text/css');
   if (path.endsWith('.png')) return mime.startsWith('image/png');
+  if (path.endsWith('.webp')) return mime.startsWith('image/webp');
   return /^(?:application\/manifest\+json|application\/json|application\/octet-stream)\b/.test(mime);
 }
 
@@ -37,7 +38,9 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin || url.search) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  // Workspace links can name their screen, but the offline response is always the public shell.
+  if (url.search && !(request.mode === 'navigate' && [...url.searchParams.keys()].every(key => key === 'view'))) return;
   if (request.mode === 'navigate' && (url.pathname === '/' || url.pathname === SHELL)) {
     event.respondWith(fetch(request).catch(async () => {
       const cached = await (await caches.open(CACHE_NAME)).match(SHELL);

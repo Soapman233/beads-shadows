@@ -89,9 +89,13 @@ async function adopt() {
 <template>
   <section class="platform-panel panel">
     <h2>图片重绘</h2>
-    <p v-if="!provider">服务未启用。可在创作页导入外部像素画。</p>
-    <p v-else>{{ provider === "simulation" ? "本地模拟 · 仅验证任务流程" : "百炼 · " + model }}</p>
-    <p>可用 {{ quota.remaining }} · 已预留 {{ quota.reserved }} · 已使用 {{ quota.used }}</p>
+    <p v-if="!provider && !busy && !error" class="platform-empty">服务未启用。可在创作页导入外部像素画。</p>
+    <p v-else-if="provider">{{ provider === "simulation" ? "本地模拟 · 仅验证任务流程" : "百炼 · " + model }}</p>
+    <dl v-if="provider" class="metrics">
+      <div><dt>可用次数</dt><dd>{{ quota.remaining }}</dd></div>
+      <div><dt>已预留</dt><dd>{{ quota.reserved }}</dd></div>
+      <div><dt>已使用</dt><dd>{{ quota.used }}</dd></div>
+    </dl>
     <form v-if="provider" class="platform-tools" @submit.prevent="work(create)">
       <label>主体 <select v-model="kind"><option>人像</option><option>宠物</option><option>双人</option></select></label>
       <label><input v-model="consent" type="checkbox" required />{{ provider === "simulation" ? "使用本地样例处理" : "同意将当前原图发送至百炼，调用可能计费" }}</label>
@@ -102,7 +106,9 @@ async function adopt() {
       <button :disabled="busy || !consent || provider !== pending.provider" @click="work(retry)">重试同一请求</button>
       <button :disabled="busy" @click="clearPending">清除本机记录</button>
     </div>
-    <div v-for="row in jobs" :key="row.id" class="platform-tools">
+    <h3 v-if="provider || jobs.length">重绘记录</h3>
+    <p v-if="provider && !jobs.length && !busy && !error" class="platform-empty">还没有重绘任务，可使用当前项目的原图提交。</p>
+    <div v-for="row in jobs" :key="row.id" class="platform-tools platform-row">
       <span>{{ new Date(row.createdAt).toLocaleString() }}</span>
       <strong>{{ statuses[row.status] ?? row.status }}</strong>
       <span>{{ row.provider === "simulation" ? "模拟" : "百炼" }}</span>

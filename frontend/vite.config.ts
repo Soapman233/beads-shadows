@@ -10,7 +10,7 @@ function offlineAssets(buildId: string): Plugin {
     generateBundle(_, bundle) {
       const paths = ['/manifest.webmanifest', '/beads-192.png', '/beads-512.png'];
       for (const name of Object.keys(bundle)) {
-        if (/^assets\/[a-zA-Z0-9_.-]+\.(?:js|css)$/.test(name)) paths.push('/' + name);
+        if (/^assets\/[a-zA-Z0-9_.-]+\.(?:js|css|webp)$/.test(name)) paths.push('/' + name);
       }
       const worker = readFileSync(new URL('./src/offline-worker.js', import.meta.url), 'utf8');
       this.emitFile({ type: 'asset', fileName: 'service-worker.js',

@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import App from "./App.vue";
+import WorkspaceNav from "./WorkspaceNav.vue";
+import BeadArtwork from "./BeadArtwork.vue";
+import { featured } from "./studioTemplates";
+import { workspaceViews, type WorkspaceView } from "./workspaceViews";
 import CloudProjects from "./CloudProjects.vue";
 import InventoryPanel from "./InventoryPanel.vue";
 import PlatformAdmin from "./PlatformAdmin.vue";
@@ -20,7 +24,8 @@ const session = shallowRef<AccountSession>(guest);
 const editor = ref<InstanceType<typeof App>>();
 const accountId = computed(() => session.value.user?.id);
 const storage = computed(() => createProjectStorage(accountId.value));
-const screen = ref<"editor" | "cloud" | "login" | "profile" | "inventory" | "admin" | "library" | "workshop" | "ai" | "inbox" | "shop" | "collab">("editor");
+const screen = ref<WorkspaceView>("editor");
+const returnAfterLogin = ref<WorkspaceView>("editor");
 const available = ref(false), initialized = ref(false), busy = ref(false), message = ref("");
 const disconnected = ref(false), connecting = ref(false), recoverableId = ref<string>();
 const username = ref(""), password = ref(""), nickname = ref(""), preferred = ref("");
@@ -43,6 +48,46 @@ watch(accountId, () => {
   closeConfirmed.value = false;
 }, { flush: "sync" });
 
+function enter(view: WorkspaceView) {
+  if (view === "profile") profile();
+  else screen.value = view;
+  message.value = "";
+}
+async function localNavigation(place: "home" | "directory") {
+  if (busy.value) return;
+  if (screen.value !== "editor") navigate("editor");
+  await nextTick();
+  if (place === "directory") await editor.value?.openDirectory();
+  else editor.value?.showHome();
+}
+function addressFor(view: WorkspaceView) {
+  const url = new URL(location.href);
+  if (view === "editor") url.searchParams.delete("view");
+  else url.searchParams.set("view", view);
+  return url;
+}
+function navigate(view: WorkspaceView) {
+  if (busy.value || screen.value === view) return;
+  if (view === "login") returnAfterLogin.value = "editor";
+  window.history.pushState(null, "", addressFor(view));
+  enter(view);
+}
+function openAddress() {
+  const requested = new URL(location.href).searchParams.get("view") ?? "editor";
+  const view = Object.hasOwn(workspaceViews, requested) ? requested as WorkspaceView : "editor";
+  if (!available.value || disconnected.value) enter("editor");
+  else if (!session.value.user && !["editor", "library", "login"].includes(view)) {
+    returnAfterLogin.value = view;
+    enter("login");
+  } else if ((view === "admin" && session.value.user?.role !== "admin") || (view === "login" && session.value.user)) {
+    enter("editor");
+  } else enter(view);
+}
+watch(screen, view => {
+  if (initialized.value && new URL(location.href).href !== addressFor(view).href) {
+    window.history.replaceState(null, "", addressFor(view));
+  }
+});
 function extensionMessage(e: MessageEvent) {
   if (e.source !== window || e.origin !== location.origin || !e.data || e.data.version !== 1) return;
   const { type, requestId, file, sourceOrigin } = e.data;
@@ -84,9 +129,11 @@ onMounted(() => {
   window.addEventListener("focus", onFocus);
   window.addEventListener("online", reconnect);
   window.addEventListener("offline", markDisconnected);
-  void connect(true);
+  window.addEventListener("popstate", openAddress);
+  void connect(true).then(openAddress);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("popstate", openAddress);
   window.removeEventListener("message", extensionMessage);
   window.removeEventListener("focus", onFocus);
   window.removeEventListener("online", reconnect);
@@ -176,7 +223,9 @@ async function authenticate() {
     jsonRequest("POST", { username: username.value, password: password.value, ...(registering.value ? { nickname: nickname.value } : {}) }));
   recoverableId.value = undefined;
   password.value = "";
-  screen.value = "editor";
+  const view = returnAfterLogin.value;
+  enter(view === "admin" && session.value.user?.role !== "admin" ? "editor" : view);
+  returnAfterLogin.value = "editor";
 }
 async function logout() {
   await editor.value?.flushProject();
@@ -251,7 +300,7 @@ async function openTemplate() {
     if (Math.abs(x) + Math.abs(y) > 8) return null;
     return (Math.abs(x) + Math.abs(y) > 6 ? "EDGE" : y < 0 ? "TOP" : "BASE");
   });
-  const pattern = { width: side, height: side, cells, colorLimit: 3, paletteName: "自制示例色板",
+  const pattern = { width: side, height: side, cells, colorLimit: 3, paletteName: "自制示例色板", algorithm: "studio-template-v1",
     palette: [{code:"EDGE",hex:"#214A3A"},{code:"TOP",hex:"#EFB75F"},{code:"BASE",hex:"#70AB87"}] };
   await editor.value.openAccountProject({id: crypto.randomUUID(), name: "几何菱形模板", createdAt: now, updatedAt: now,
     project: validateProject({schemaVersion:2,pattern,step:3})});
@@ -262,8 +311,11 @@ async function openTemplate() {
 <template>
   <p v-if="!initialized" class="platform-loading" role="status">正在打开工作区…</p>
   <template v-else>
-    <div v-if="disconnected" class="platform-loading platform-tools" role="status">
-      <span>{{ session.user ? "连接中断，可继续本机编辑，联网后手动同步" : "连接中断，当前是本机游客工作区" }}</span>
+    <WorkspaceNav :screen="screen" :session="session" :busy="busy" :available="available"
+      :disconnected="disconnected" :recoverable="!!recoverableId" :local-view="editor?.workspaceView"
+      @navigate="navigate" @local="localNavigation" @restore="act(restoreWorkspace)" />
+    <div v-if="disconnected" class="platform-loading platform-connection" role="status">
+      <span>{{ session.user ? "连接中断，可继续本机编辑，联网后手动同步" : "本机创作模式 · 云服务暂未连接" }}</span>
       <button :disabled="connecting || busy" @click="reconnect">重试连接</button>
     </div>
     <section v-if="incoming" class="platform-panel panel" aria-label="扩展导入确认">
@@ -274,40 +326,21 @@ async function openTemplate() {
       </div>
       <p v-if="importError" role="alert">{{ importError }}</p>
     </section>
-    <nav v-if="available" class="platform-nav" aria-label="工作区">
-      <button :disabled="busy" @click="screen = 'editor'; message = ''">创作</button>
-      <button :disabled="busy || disconnected" @click="screen = 'library'">图纸库</button>
-      <template v-if="session.user">
-        <button :disabled="busy || disconnected" @click="screen = 'cloud'; message = ''">我的项目</button>
-        <button :disabled="busy || disconnected" @click="screen = 'inventory'">我的材料</button>
-        <button :disabled="busy || disconnected" @click="screen = 'workshop'">制作记录</button>
-        <button :disabled="busy || disconnected" @click="screen = 'ai'">图片重绘</button>
-        <button :disabled="busy || disconnected" @click="screen = 'inbox'">消息</button>
-        <button :disabled="busy || disconnected" @click="screen = 'shop'">材料商城</button>
-        <button :disabled="busy || disconnected" @click="screen = 'collab'">协作</button>
-        <button v-if="session.user.role === 'admin'" :disabled="busy || disconnected" @click="screen = 'admin'">管理</button>
-        <button :disabled="busy || disconnected" @click="profile">{{ session.user.nickname }}</button>
-        <button :disabled="busy || disconnected" @click="act(logout)">退出</button>
-      </template>
-      <template v-else>
-        <button v-if="recoverableId" :disabled="busy || disconnected" @click="act(restoreWorkspace)">恢复账号工作区</button>
-        <button :disabled="busy || disconnected" @click="screen = 'login'">登录</button>
-      </template>
-    </nav>
     <p v-if="message && screen === 'editor'" class="platform-loading" role="status">{{ message }}</p>
     <div v-show="screen === 'editor'">
-      <App :key="session.user?.id ?? 'guest'" ref="editor" :storage="storage" :session="session" :disconnected="disconnected" />
+      <App :key="session.user?.id ?? 'guest'" ref="editor" :storage="storage" :session="session" :disconnected="disconnected" :visible="screen === 'editor'" />
     </div>
-    <fieldset v-show="screen !== 'editor'" :disabled="disconnected" class="online-panels">
-    <section v-if="screen === 'login'" class="platform-panel panel">
-      <h2>{{ registering ? "注册" : "登录" }}</h2>
+    <fieldset id="online-content" tabindex="-1" v-show="screen !== 'editor'" :disabled="disconnected" class="online-panels" aria-label="在线工作区">
+    <section v-if="screen === 'login'" class="platform-panel panel account-login">
+      <div class="account-fields">
+      <h2>{{ recovering ? "找回密码" : registering ? "创建账号" : "登录工作区" }}</h2>
       <form v-if="!recovering" class="platform-form" @submit.prevent="act(authenticate)">
-        <label>账号 <input v-model="username" required autocomplete="username" maxlength="64" /></label>
+        <label>账号 <input v-model.trim="username" required autocomplete="username" placeholder="输入账号" maxlength="64" /></label>
         <label v-if="registering">昵称 <input v-model="nickname" maxlength="80" autocomplete="nickname" /></label>
         <label>密码 <input v-model="password" type="password" required :minlength="registering ? 10 : undefined"
-          :autocomplete="registering ? 'new-password' : 'current-password'" /></label>
+          :placeholder="registering ? '至少 10 个字符' : '输入密码'" :autocomplete="registering ? 'new-password' : 'current-password'" /></label>
         <div class="platform-tools">
-          <button class="primary" :disabled="busy">{{ registering ? "注册" : "登录" }}</button>
+          <button class="primary" :disabled="busy">{{ busy ? "正在处理…" : registering ? "注册" : "登录" }}</button>
           <button type="button" :disabled="busy" @click="registering = !registering; message = ''">{{ registering ? "已有账号" : "创建账号" }}</button>
           <button v-if="mailEnabled && !registering" type="button" :disabled="busy" @click="recovering = true; message = ''">找回密码</button>
           <button v-if="mailEnabled && !registering" type="button" :disabled="busy || !username.trim()" @click="act(requestAccountRestoration)">申请恢复已关闭账号</button>
@@ -321,6 +354,11 @@ async function openTemplate() {
         <div class="platform-tools"><button :disabled="busy">重置密码</button><button type="button" @click="recovering = false">返回登录</button></div>
       </form>
       <p v-if="message" role="alert">{{ message }}</p>
+      </div>
+      <figure class="account-artwork">
+        <BeadArtwork :title="featured.title" :pattern="featured.pattern"/>
+        <figcaption><strong>{{ featured.title }}</strong><span>{{ featured.pattern.width }} × {{ featured.pattern.height }} 格</span></figcaption>
+      </figure>
     </section>
     <CloudProjects v-if="screen === 'cloud' && editor && session.user" :session="session"
       :snapshot="editor.currentSnapshot" :open="editor.openAccountProject" :link="editor.rememberCloud" @close="screen = 'editor'" />
@@ -333,8 +371,10 @@ async function openTemplate() {
     <AIJobs v-if="screen === 'ai' && session.user && editor" :session="session" :snapshot="editor.currentSnapshot"
       :adopt="editor.adoptPixelArt" @close="screen = 'editor'" />
     <PlatformAdmin v-if="screen === 'admin' && session.user?.role === 'admin'" :session="session" />
-    <section v-if="screen === 'profile'" class="platform-panel panel">
-      <h2>个人设置</h2>
+    <section v-if="screen === 'profile'" class="platform-panel panel profile-panel">
+      <div class="platform-tools platform-page-title"><h2>个人设置</h2>
+        <button :disabled="busy" @click="act(logout)">退出登录</button></div>
+      <h3>账号资料</h3>
       <form class="platform-form" @submit.prevent="act(saveProfile)">
         <label>昵称 <input v-model="nickname" required maxlength="80" /></label>
         <label>首选色卡 <select v-model="preferred">
@@ -344,6 +384,7 @@ async function openTemplate() {
         </select></label>
         <button :disabled="busy">保存资料</button>
       </form>
+      <h3>账号安全</h3>
       <form class="platform-form" @submit.prevent="act(changePassword)">
         <label>当前密码 <input v-model="oldPassword" type="password" required autocomplete="current-password" /></label>
         <label>新密码 <input v-model="newPassword" type="password" required minlength="10" autocomplete="new-password" /></label>
@@ -378,14 +419,4 @@ async function openTemplate() {
   </template>
 </template>
 
-<style>
-.online-panels{min-inline-size:0;margin:0;padding:0;border:0}
-.platform-nav,.platform-tools{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
-.platform-nav{padding:.75rem max(1rem,5%);background:#f8faf8;border-bottom:1px solid #dce5df}
-.platform-panel,.platform-loading{margin:1.5rem auto;max-width:60rem;padding:1.25rem}
-.platform-panel .platform-tools{margin-bottom:.7rem}
-.platform-panel h2{margin:.3rem 0}
-.platform-form{display:grid;gap:1rem;max-width:28rem;margin:1rem 0 1.5rem}
-.platform-form label{display:grid;gap:.3rem}
-.platform-form input,.platform-form select,.platform-tools input:not([type=checkbox]){padding:.45rem;border:1px solid #b8c9c1;border-radius:.35rem;font:inherit}
-</style>
+<style src="./platform.css"></style>

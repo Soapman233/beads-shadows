@@ -2,6 +2,7 @@ import {createApp} from 'vue';
 import App from './PlatformShell.vue';
 import './style.css';
 import './mobile.css';
+import './workspace-theme.css';
 createApp(App).mount('#app');
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {

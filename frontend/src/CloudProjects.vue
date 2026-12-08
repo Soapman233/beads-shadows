@@ -33,8 +33,14 @@ async function work(action: () => Promise<void>) {
   } finally { busy.value = false; }
 }
 async function refresh() {
-  const res = await call<{ items: Summary[]; total: number }>("/projects?" +
-    new URLSearchParams({ q: search.value, trash: String(trash.value), page: String(page.value) }));
+  const listPage = (number: number) => call<{ items: Summary[]; total: number }>("/projects?" +
+    new URLSearchParams({ q: search.value, trash: String(trash.value), page: String(number) }));
+  let res = await listPage(page.value);
+  const last = Math.max(1, Math.ceil(res.total / 20));
+  if (page.value > last) {
+    page.value = last;
+    res = await listPage(last);
+  }
   entries.value = res.items;
   total.value = res.total;
 }
@@ -92,6 +98,7 @@ async function sync(row: SavedProject, operation: "save" | "copy" | "import" | "
   }
   status.value = result.reused ? "此项目已经导入账号，可在项目列表打开" :
     confirmedRoom ? "已保存新版本，原协作图纸可在协作页查看" : "已保存到账号";
+  selected.value = undefined;
   page.value = 1; trash.value = false; search.value = "";
   await refresh();
 }
@@ -118,8 +125,9 @@ async function openProject(row: Summary) {
   emit("close");
 }
 async function history(row: Summary) {
-  selected.value = row;
+  selected.value = undefined;
   versions.value = (await call<{ items: Version[] }>("/projects/" + row.id + "/versions")).items;
+  selected.value = row;
 }
 async function restore(version: Version) {
   const row = selected.value!;
@@ -142,8 +150,8 @@ async function showImports() {
 
 <template>
   <section class="platform-panel panel" aria-label="我的账号项目">
-    <div class="platform-tools">
-      <h2>账号项目</h2>
+    <div class="platform-tools platform-page-title">
+      <h2>云项目</h2>
       <button :disabled="busy" @click="emit('close')">返回创作</button>
     </div>
     <div class="platform-tools">
@@ -168,9 +176,10 @@ async function showImports() {
     </form>
     <p v-if="busy" role="status">处理中…</p>
     <p v-if="status" role="status">{{ status }}</p>
-    <p v-if="!busy && !entries.length">没有项目</p>
-    <div v-for="entry in entries" :key="entry.id" class="platform-tools">
-      <strong>{{ entry.name }}</strong><span>版本 {{ entry.revision }}</span>
+    <p v-if="!busy && !entries.length && !status" class="platform-empty">{{ search.trim() ? "没有匹配的项目，可更换名称后搜索。" : trash ? "回收站为空。" : "还没有账号项目。同步当前图纸，或从本机游客草稿导入。" }}</p>
+    <div v-for="entry in entries" :key="entry.id" class="platform-tools platform-row">
+      <strong>{{ entry.name }}</strong><span class="row-meta">版本 {{ entry.revision }}</span>
+      <time :datetime="entry.updatedAt" :title="new Date(entry.updatedAt).toLocaleString()">更新于 {{ new Date(entry.updatedAt).toLocaleDateString() }}</time>
       <button v-if="!entry.deleted" :disabled="busy" @click="work(() => openProject(entry))">打开</button>
       <button v-if="!entry.deleted" :disabled="busy" @click="work(() => history(entry))">历史版本</button>
       <button :disabled="busy" @click="work(() => move(entry))">{{ entry.deleted ? "还原项目" : "移入回收站" }}</button>

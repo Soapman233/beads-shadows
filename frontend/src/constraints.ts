@@ -10,6 +10,7 @@ import {
   hexRgb,
   hueDistanceSquared,
 } from "./engine";
+import type { GridTarget } from "./config";
 export type Constraints = {
   required: string[];
   roi?: [number, number, number, number];
@@ -53,7 +54,7 @@ export function generateConstrainedPattern(
   w: number,
   h: number,
   mask: Uint8Array,
-  n: number,
+  n: GridTarget,
   k: number,
   input: Constraints,
   colors: Color[] = DEFAULT_PALETTE,

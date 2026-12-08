@@ -9,6 +9,7 @@ type Version = { id: string; version: string; status: string };
 type Palette = { id: string; brand: string; series: string; sizeMm: number; versions: Version[] };
 type User = { id: string; username: string; nickname: string; role: string; status: string; closed: boolean };
 type Audit = { id: string; action: string; summary: string; createdAt: string };
+const utcDay = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" });
 const props = defineProps<{ session: AccountSession }>();
 const call = <T,>(path: string, options?: RequestInit) => platformApi<T>("/admin" + path, options, props.session);
 const palettes = ref<Palette[]>([]), users = ref<User[]>([]), audit = ref<Audit[]>([]);
@@ -118,14 +119,14 @@ async function reconcile(id: string, billed: boolean) {
 <template>
   <section class="platform-panel panel">
     <h2>平台管理</h2>
-    <div class="platform-tools">
-      <button :disabled="busy" @click="tab = 'palette'; work(refresh)">色卡</button>
-      <button :disabled="busy" @click="tab = 'user'; work(listUsers)">用户</button>
-      <button :disabled="busy" @click="tab = 'audit'; work(showAudit)">操作记录</button>
-      <button :disabled="busy" @click="tab = 'review'; work(loadQueue)">作品审核</button>
-      <button :disabled="busy" @click="tab = 'overview'; work(loadOverview)">平台概况</button>
-      <button :disabled="busy" @click="tab = 'social'; work(loadSocialReports)">社区举报</button>
-      <button :disabled="busy" @click="tab = 'ai'; work(loadAI)">重绘核对</button>
+    <div class="platform-tools platform-tabs">
+      <button :aria-pressed="tab === 'palette'" :disabled="busy" @click="tab = 'palette'; work(refresh)">色卡</button>
+      <button :aria-pressed="tab === 'user'" :disabled="busy" @click="tab = 'user'; work(listUsers)">用户</button>
+      <button :aria-pressed="tab === 'audit'" :disabled="busy" @click="tab = 'audit'; work(showAudit)">操作记录</button>
+      <button :aria-pressed="tab === 'review'" :disabled="busy" @click="tab = 'review'; work(loadQueue)">作品审核</button>
+      <button :aria-pressed="tab === 'overview'" :disabled="busy" @click="tab = 'overview'; work(loadOverview)">平台概况</button>
+      <button :aria-pressed="tab === 'social'" :disabled="busy" @click="tab = 'social'; work(loadSocialReports)">社区举报</button>
+      <button :aria-pressed="tab === 'ai'" :disabled="busy" @click="tab = 'ai'; work(loadAI)">重绘核对</button>
     </div>
     <div v-if="tab === 'palette'">
       <form class="platform-tools" @submit.prevent="work(add)">
@@ -182,6 +183,7 @@ async function reconcile(id: string, billed: boolean) {
       </form>
     </div>
     <template v-if="tab === 'audit'">
+      <p v-if="!audit.length && !busy && !error" class="platform-empty">暂无操作记录。</p>
       <div v-for="entry in audit" :key="entry.id" class="platform-tools">{{ entry.createdAt }} · {{ entry.action }} · {{ entry.summary }}</div>
     </template>
     <template v-if="tab === 'review'">
@@ -189,6 +191,7 @@ async function reconcile(id: string, billed: boolean) {
         <select v-model="moderationStatus" aria-label="审核状态" @change="work(loadQueue)"><option value="pending">待审核</option><option value="published">已发布</option></select>
         <label>处理理由 <input v-model="reason" maxlength="300" /></label>
       </div>
+      <p v-if="!queue.length && !busy && !error" class="platform-empty">当前状态下没有作品。</p>
       <details v-for="row in queue" :key="row.id">
         <summary>{{ row.title }} · {{ row.author }}</summary>
         <PatternPreview :pattern="row.pattern" />
@@ -201,37 +204,37 @@ async function reconcile(id: string, billed: boolean) {
         </div>
       </details>
       <h3>待处理举报</h3>
-      <div v-for="row in reports" :key="row.id" class="platform-tools">
+      <div v-for="row in reports" :key="row.id" class="platform-tools platform-row">
         <strong>{{ row.title }}</strong><span>{{ row.reason }}</span>
         <button :disabled="busy || !reason.trim()" @click="work(() => resolveReport(row.id))">标记已处理</button>
       </div>
     </template>
     <template v-if="tab === 'overview' && overview">
-      <p>近 7 天（UTC）{{ overview.since }} 至 {{ overview.until }}</p>
-      <dl>
-        <dt>正常账号</dt><dd>{{ overview.activeAccounts }}</dd>
-        <dt>未回收项目</dt><dd>{{ overview.savedProjects }}</dd>
-        <dt>待审核作品</dt><dd>{{ overview.pendingPublications }}</dd>
-        <dt>待处理作品举报</dt><dd>{{ overview.pendingReports }}</dd>
-        <dt>近 7 天新增账号</dt><dd>{{ overview.newAccounts }}</dd>
-        <dt>近 7 天发布且仍公开</dt><dd>{{ overview.recentPublished }}</dd>
-        <dt>近 7 天库存流水</dt><dd>{{ overview.recentInventoryMovements }}</dd>
+      <p>近 7 天 · {{ utcDay.format(new Date(overview.since)) }} 至 {{ utcDay.format(new Date(overview.until)) }}（UTC）</p>
+      <dl class="metrics">
+        <div><dt>正常账号</dt><dd>{{ overview.activeAccounts }}</dd></div>
+        <div><dt>未回收项目</dt><dd>{{ overview.savedProjects }}</dd></div>
+        <div><dt>待审核作品</dt><dd>{{ overview.pendingPublications }}</dd></div>
+        <div><dt>待处理作品举报</dt><dd>{{ overview.pendingReports }}</dd></div>
+        <div><dt>近 7 天新增账号</dt><dd>{{ overview.newAccounts }}</dd></div>
+        <div><dt>近 7 天发布且仍公开</dt><dd>{{ overview.recentPublished }}</dd></div>
+        <div><dt>近 7 天库存流水</dt><dd>{{ overview.recentInventoryMovements }}</dd></div>
       </dl>
     </template>
     <template v-if="tab === 'social' || tab === 'ai'">
       <label>核对记录 <input v-model="reason" maxlength="180" /></label>
     </template>
     <template v-if="tab === 'social'">
-      <p v-if="!socialReports.length">暂无待处理举报</p>
-      <div v-for="row in socialReports" :key="row.id" class="platform-tools">
+      <p v-if="!socialReports.length && !busy && !error" class="platform-empty">暂无待处理举报</p>
+      <div v-for="row in socialReports" :key="row.id" class="platform-tools platform-row">
         <strong>{{ row.kind === "comment" ? "评论" : "私信" }}举报</strong><span>{{ row.text ?? "内容已移除" }} · {{ row.reason }}</span>
         <button :disabled="busy || !reason.trim()" @click="work(() => resolveSocial(row.id, 'resolve'))">处理完成</button>
         <button v-if="row.kind === 'comment'" :disabled="busy || !reason.trim()" @click="work(() => resolveSocial(row.id, 'remove_comment'))">移除评论</button>
       </div>
     </template>
     <template v-if="tab === 'ai'">
-      <p v-if="!unknownJobs.length">暂无待核对任务</p>
-      <div v-for="row in unknownJobs" :key="row.id" class="platform-tools">
+      <p v-if="!unknownJobs.length && !busy && !error" class="platform-empty">暂无待核对任务</p>
+      <div v-for="row in unknownJobs" :key="row.id" class="platform-tools platform-row">
         <span>{{ row.provider }} · {{ row.createdAt }} · {{ row.error }}</span>
         <button :disabled="busy || !reason.trim()" @click="work(() => reconcile(row.id, true))">确认已计费</button>
         <button :disabled="busy || !reason.trim()" @click="work(() => reconcile(row.id, false))">未计费，释放额度</button>

@@ -14,8 +14,14 @@ if (-not $PythonPath) { $PythonPath = Join-Path $backendRoot '.venv\Scripts\pyth
 $pythonCommand = Get-Command $PythonPath -ErrorAction SilentlyContinue
 if (-not $pythonCommand) { throw 'Python not found. Run scripts/install.ps1 or pass -PythonPath with an existing environment.' }
 $pythonExe = $pythonCommand.Source
-& $pythonExe -c "import fastapi, uvicorn, multipart, PIL, numpy, cv2; import sys; print('Python ' + sys.version.split()[0] + ' / backend dependencies OK')"
+& $pythonExe -c "import fastapi, uvicorn, multipart, PIL, numpy, cv2, sqlalchemy, pymysql, alembic, argon2, websockets; import sys; print('Python ' + sys.version.split()[0] + ' / backend dependencies OK')"
 if ($LASTEXITCODE -ne 0) { throw 'Backend dependencies missing. Use scripts/install.ps1 for first installation.' }
+Push-Location $backendRoot
+try {
+    & $pythonExe -m platform_api.readiness
+    if ($LASTEXITCODE -ne 0) { throw 'Platform database is not ready. Check BEAD_DATABASE_URL, the database service, and the Alembic revision. See docs/deployment.md.' }
+}
+finally { Pop-Location }
 $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
 $npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
 if ($nodeCommand) { & $nodeCommand.Source --version }
@@ -73,11 +79,14 @@ try {
     }
     if (-not $serverHealth) { throw 'Server did not become ready within 60 seconds.' }
     if ($serverHealth.appId -ne 'beads-shadows' -or -not $serverHealth.frontendAvailable -or -not $serverHealth.frontendBuild) { throw 'Server identity or frontend build metadata is invalid.' }
+    $readiness = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/ready" -TimeoutSec 15
+    if (-not $readiness.ready) { throw 'Backend dependencies are not ready. See docs/deployment.md.' }
     if ($serverProcess.HasExited) { throw 'Server exited before readiness was confirmed.' }
     Write-Host "Ready: http://127.0.0.1:$Port"
     Write-Host ("Mode: {0}; device: {1}" -f $serverHealth.mode, $serverHealth.device)
     Write-Host $serverHealth.detail
     Write-Host ("Backend: {0}; frontend: {1}" -f $serverHealth.backendVersion, $serverHealth.frontendBuild.buildId)
+    Write-Host ("Database: {0}" -f $readiness.database)
     Write-Host "Logs: $sessionLogs"
     Write-Host 'Press Ctrl+C to stop this server.'
     while (-not $serverProcess.HasExited) { Start-Sleep -Milliseconds 500 }

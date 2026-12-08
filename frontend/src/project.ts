@@ -1,4 +1,4 @@
-import { GRID_WIDTHS, COLOR_LIMITS } from "./config";
+import { GRID_WIDTHS, COLOR_LIMITS, isBoardId, type BoardId } from "./config";
 import { validateConstraints, type Constraints } from "./constraints";
 import { stats, type Pattern } from "./engine";
 import { getPalette, isDatabasePalette } from "./palettes/catalog";
@@ -17,7 +17,7 @@ export type Project = {
   pitch: number;
   selectionMode: string;
   selectionDirty: boolean;
-  tuning?: { width: number; colors: number };
+  tuning?: { width: number; colors: number; board?: BoardId };
 };
 const fail = () => {
   throw Error("项目格式无效或超过限制");
@@ -168,7 +168,8 @@ export function validateProject(raw: any): Project {
   if (
     raw.tuning &&
     (!(GRID_WIDTHS as readonly number[]).includes(raw.tuning.width) ||
-      !(COLOR_LIMITS as readonly number[]).includes(raw.tuning.colors))
+      !(COLOR_LIMITS as readonly number[]).includes(raw.tuning.colors) ||
+      (raw.tuning.board !== undefined && !isBoardId(raw.tuning.board)))
   )
     fail();
   return {
@@ -197,13 +198,16 @@ export function validateProject(raw: any): Project {
     selectionMode: raw.selectionMode === "object" ? "object" : "whole",
     selectionDirty: !!raw.selectionDirty,
     ...(raw.tuning
-      ? { tuning: { width: raw.tuning.width, colors: raw.tuning.colors } }
+      ? { tuning: { width: raw.tuning.width, colors: raw.tuning.colors, ...(raw.tuning.board ? { board: raw.tuning.board } : {}) } }
       : {}),
   };
 }
 export function parseProject(text: string) {
   if (text.length > 50_000_000) throw Error("项目文件过大");
-  return validateProject(JSON.parse(text));
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch { throw Error("无法读取 JSON，请选择由豆影导出的项目文件"); }
+  return validateProject(value);
 }
 
 function constraintColors(id: string | undefined, constraints: unknown) {

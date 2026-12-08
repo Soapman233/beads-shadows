@@ -1,6 +1,7 @@
 import { ref, onBeforeUnmount } from "vue";
 import type { Pattern } from "./engine";
-import { validateConstraints } from "./constraints";
+import type { BoardId, GridTarget } from "./config";
+import { validateConstraints, type Constraints } from "./constraints";
 import { getPalette } from "./palettes/catalog";
 export class GenerationCancelledError extends Error {
   constructor() {
@@ -25,22 +26,25 @@ export function useGeneration() {
     rejectPending = undefined;
     reject?.(new GenerationCancelledError());
   }
-  function run(
+  type Job = {
+    mode: "candidates" | "custom" | "preview";
+    n: GridTarget;
+    k: number;
+    paletteId: string;
+    stockCodes?: string[];
+    constraints?: Constraints;
+  };
+  function dispatch(
     pixels: Uint8ClampedArray,
     mask: Uint8Array,
     width: number,
     height: number,
-    custom = false,
-    n = 64,
-    k = 16,
-    constraints?: import("./constraints").Constraints,
-    paletteId = "legacy-mard220",
-    stockCodes?: string[],
+    { mode, n, k, constraints, paletteId, stockCodes }: Job,
   ) {
     cancel();
     const id = ++serial;
     busy.value = true;
-    return new Promise<{ label: string; pattern: Pattern }[]>(
+    return new Promise<{ label: string; pattern: Pattern; board?: BoardId }[]>(
       (resolve, reject) => {
         rejectPending = reject;
         let current: Worker | undefined;
@@ -93,12 +97,12 @@ export function useGeneration() {
               mask: m.buffer,
               width,
               height,
-              custom,
+              mode,
               n,
               k,
               constraints: plainConstraints,
               paletteId,
-              ...(paletteId.startsWith("db:") ? { palette: structuredClone({ ...palette, colors }) } : {}),
+              ...(stockCodes || paletteId.startsWith("db:") ? { palette: { ...palette, colors } } : {}),
             },
             [p.buffer, m.buffer],
           );
@@ -108,6 +112,24 @@ export function useGeneration() {
       },
     );
   }
+  function run(
+    pixels: Uint8ClampedArray, mask: Uint8Array, width: number, height: number,
+    custom = false, n: GridTarget = 64, k = 16, constraints?: Constraints,
+    paletteId = "legacy-mard220", stockCodes?: string[],
+  ) {
+    return dispatch(pixels, mask, width, height, {
+      mode: custom ? "custom" : "candidates", n, k, constraints, paletteId, stockCodes,
+    });
+  }
+  async function runPreview(
+    pixels: Uint8ClampedArray, mask: Uint8Array, width: number, height: number,
+    target: GridTarget, colors: number, paletteId: string, stockCodes?: string[],
+  ): Promise<Pattern> {
+    const [candidate] = await dispatch(pixels, mask, width, height, {
+      mode: "preview", n: target, k: colors, paletteId, stockCodes,
+    });
+    return candidate.pattern;
+  }
   onBeforeUnmount(cancel);
-  return { busy, run, cancel };
+  return { busy, run, runPreview, cancel };
 }

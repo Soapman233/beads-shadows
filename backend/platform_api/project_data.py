@@ -138,8 +138,9 @@ def validate_project(raw, source_size, mask_size):
     if 'tuning' in data:
         tuning = data['tuning']
         if (not isinstance(tuning, dict) or tuning.get('width') not in (32, 48, 64)
-                or tuning.get('colors') not in (8, 12, 16, 24, 32)):
+                or tuning.get('colors') not in (8, 12, 16, 24, 32)
+                or ('board' in tuning and tuning['board'] not in ('29x29', '58x29', '29x58', '58x58'))):
             bad_project()
-        data['tuning'] = {k: tuning[k] for k in ('width', 'colors')}
+        data['tuning'] = {k: tuning[k] for k in ('width', 'colors', 'board') if k in tuning}
     validate_options(data)
     return data, counts

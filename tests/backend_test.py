@@ -9,8 +9,9 @@ import io
 import os
 from pathlib import Path
 import sys
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 from PIL import Image, ImageCms
@@ -93,6 +94,65 @@ class BackendLifecycleTest(unittest.TestCase):
         os.environ['BEAD_DISABLE_SAM'] = '1'
         import app
         cls.service = app
+
+    def test_readiness_distinguishes_guest_mode_and_database_failures(self):
+        from fastapi import Response
+        from sqlalchemy.exc import OperationalError
+        from platform_api import readiness
+
+        with patch.dict(os.environ, {'BEAD_DATABASE_URL': ''}), patch.object(readiness, 'session_factory') as factory:
+            result = self.service.readiness(Response())
+            self.assertEqual(result, {'ready': True, 'database': 'disabled'})
+            factory.assert_not_called()
+
+        with patch.dict(os.environ, {'BEAD_DATABASE_URL': 'invalid'}), patch.object(readiness, 'session_factory', side_effect=ValueError):
+            response = Response()
+            self.assertEqual(self.service.readiness(response), {'ready': False, 'database': 'invalid_configuration'})
+            self.assertEqual(response.status_code, 503)
+
+        with patch.object(readiness, 'enabled', return_value=True), patch.object(readiness, 'session_factory') as factory:
+            database = factory.return_value.return_value.__enter__.return_value
+            database.connection.side_effect = OperationalError(None, None, Exception('connection failed'))
+            self.assertEqual(readiness.database_status(), 'unavailable')
+
+            database.connection.side_effect = None
+            with patch.object(readiness.MigrationContext, 'configure') as context:
+                context.return_value.get_current_heads.return_value = []
+                response = Response()
+                self.assertEqual(self.service.readiness(response), {'ready': False, 'database': 'migration_required'})
+                self.assertEqual(response.status_code, 503)
+                context.return_value.get_current_heads.return_value = tuple(readiness.migration_heads())
+                self.assertEqual(readiness.database_status(), 'ready')
+
+    def test_upload_decodes_off_loop_and_bounds_parallel_image_buffers(self):
+        service = self.service
+
+        async def check():
+            loop = asyncio.get_running_loop()
+            first_started = asyncio.Event()
+            finish_first = threading.Event()
+
+            def decode(contents, scope):
+                if contents == b'first':
+                    loop.call_soon_threadsafe(first_started.set)
+                    if not finish_first.wait(3):
+                        raise AssertionError('Upload blocked the event loop')
+                return contents
+
+            first, second = AsyncMock(), AsyncMock()
+            first.read.return_value, second.read.return_value = b'first', b'second'
+            with patch.object(service, 'decode_and_store', side_effect=decode), patch.object(service, 'upload_slot', asyncio.Semaphore(1)):
+                first_task = asyncio.create_task(service.upload(first))
+                await asyncio.wait_for(first_started.wait(), 3)
+                second_task = asyncio.create_task(service.upload(second))
+                try:
+                    await asyncio.sleep(0)
+                    second.read.assert_not_awaited()
+                finally:
+                    finish_first.set()
+                self.assertEqual(await asyncio.gather(first_task, second_task), [b'first', b'second'])
+
+        asyncio.run(check())
 
     def test_predictor_a_b_a_reencodes_and_eviction_invalidates(self):
         from types import SimpleNamespace

@@ -25,7 +25,7 @@ Vue 和 FastAPI 通过同源地址提供服务。多用户模式将项目、色�
 
 ## 发布验证
 
-源码发布前运行前端28项合成数据测试、TypeScript检查与Vite构建；基础后端通过隔离CPU模式的健康检查、上传与分割验证。公开目录不包括原用户图、草稿JSON、截图、实验输出、模型、虚拟环境或个人路径。
+源码发布前运行前端合成数据测试、TypeScript检查与Vite构建；基础后端通过隔离CPU模式的健康检查、上传与分割验证。公开目录不包括原用户图、草稿JSON、截图、实验输出、模型、虚拟环境或个人路径。
 
 尚无轻薄本实机基准、实体拼豆校色结果或新手用户实验。照片与插画样本实验不能推导所有图像的质量。毕设后续可补充可用性实验、客观指标与实物对照。
 
@@ -42,3 +42,40 @@ flowchart LR
     G --> I[PNG材料CSV分块打印]
 ```
 多图存储更新替代上文旧版单图生命周期描述，详见api.md；IndexedDB升级为2并保留旧draft。前端GridEditor/ProjectList/PrintView与useGeneration拆分新增交互。v4默认保留，交换优化仅为候选。
+
+
+## 创作工作台与制作记录
+
+工作台、项目档案和在线平台共用 WorkspaceNav。原创模板以整数格和 MARD 色号定义；预览画布与可编辑图纸使用同一份单元格数据。首页另提供精选作品成品效果与图纸分色切换。使用模板时新建项目 ID，写入独立源图、透明掩码和网格。后续可以直接编辑，也可以从这个源图重新执行 Worker 生成流程。
+
+编辑器把一次拖动、一次连通填充或一次镜像作为一个历史步骤。填充检查四邻域和当前选区边界，避开对角串色。编辑状态交给原有项目保存队列，IndexedDB 按预期版本写入，冲突时可保存副本。
+
+逐颗制作使用独立的 IndexedDB 记录。所属账号决定数据库，项目 ID 与图纸摘要决定资源键。摘要由宽高、逐格色号与规范顺序的色表计算。分块大小和筛选颜色只影响视图；改动图纸后再次制作可以得到新的记录，撤回到完全相同的图纸可以继续之前的进度。每次勾选在一笔读写事务内增删一个格子的索引，两个标签页记录不同格子时均可保留。账号的云端制作记录则绑定 MySQL 项目版本，记录分板完成情况。
+
+```mermaid
+flowchart LR
+    A[导入图片] --> B[规范化与掩码]
+    B --> C[Worker 生成方案]
+    C --> E[编辑图纸]
+    D[原创模板] --> E
+    E --> F[本机项目与版本检查]
+    E --> G[逐颗制作与本机进度]
+    E --> H[PNG / CSV / 打印]
+    F --> I[账号手动同步]
+    I --> J[云版本与分板记录]
+```
+
+## 展示首页与交互设计
+
+首页把一幅可制作的作品放到首屏。锦鲤的成品效果图以原创网格为形状参考，经图像生成后压缩为 WebP。切换到“色号图纸”时，Canvas 直接绘制项目的 cells；每个色号的用量、总豆数和打开编辑的工程来自同一份模板。设计参考与实际采用的处理如下。
+
+| 参考案例 | 豆影中的处理 |
+| --- | --- |
+| [MotionSites · Open Folio](https://motionsites.org/zh/prompts/openfolio-3d-profile-card-ring-landing) | 让大标题、纸色背景和带阴影的手作物件形成主次。 |
+| [Showreel · Mubien Brands Reel](https://showreel.design/videos/mubien-brands-reel-2026/) | 首屏只呈现一件精选作品，其他模板在下一段按题材展开。 |
+| [Aceternity UI · Compare](https://ui.aceternity.com/components/compare) | 在同一画框对照成品效果和色号图纸，以按钮兼顾触屏和键盘。 |
+| [Uiverse · cssbuttons-io](https://uiverse.io/cssbuttons-io/calm-tiger-42) | 上传和浏览按钮用短距离位移与阴影区分悬停、按下和静止。 |
+| [React Bits · Pixel Transition](https://www.reactbits.dev/animations/pixel-transition) | 切换视图时，以拼豆形态的方格短暂揭开新画面。 |
+| [Anime.js · stagger](https://animejs.com/documentation/utilities/stagger/) | 让两行标题及转场方格按相邻位置错峰出现。 |
+
+交互使用 Vue、CSS 和 Canvas 实现。系统开启“减少动态”时直接显示最终状态。模板可以完全通过键盘打开；同源的新标签页默认进入首页，可继续上次项目，编辑标签刷新则恢复原图纸。生产构建为主视觉生成带内容哈希的文件名，服务端返回 image/webp，Service Worker 随公共应用资源缓存该图。

@@ -14,4 +14,18 @@
 |R08|配色对照实验|固定资源、网格、K及独立指标|
 |R09|可运行交付|类型检查、测试、真实CPU与浏览器|
 |R10|毕设材料|设计、实验、论文初稿与演示|
-不含云账号、支付、文生图、模型训练和公开多用户服务。学校格式要求待本人提供。
+学校提交格式需按当届要求整理。多用户演示使用 MySQL 及本地模拟支付、模拟重绘，外部服务单独验证。
+
+## 从用户任务到可复现验收
+
+| 用例 | 需求与验收条件 | 实现位置 | 验证证据 |
+| --- | --- | --- | --- |
+| R11 游客从模板开始 | 打开模板生成独立项目；首页展示的图案、色号、格数与编辑数据对应。 | StudioHome、studioTemplates、App、IndexedDB | studio.test.ts 校验全部内置作品；studio.browser.mjs 打开模板并检查导出。 |
+| R12 创作者精修 | 连通填充限于起点四邻域及活动选区；镜像后颜色数量守恒；一次编辑可以完整撤销。 | GridEditor、gridEdits、App | grid-edits.test.ts 验证边界、空格与选区；使用手册提供键盘操作。 |
+| R13 制作者续作 | 按格勾选、撤回，可切色号和分块；刷新后恢复；修改图纸或复制项目后进度独立。 | MakingGuide、storage.makingMarks | studio.test.ts 检查隔离和并发，studio.browser.mjs 检查真实刷新与分块。 |
+| R14 项目归档 | 项目可搜索、重命名、复制、回收和恢复；不同标签页写入同一旧版本时提示冲突。 | ProjectList、storage | storage.test.ts 和浏览器复制、回收、恢复用例。 |
+| R15 平台操作 | 注册后同步项目版本、按版本制作、查询库存和发布作品；角色权限由服务端校验。 | PlatformShell、各业务面板、platform_api | 独立 MySQL 集成及桌面和移动端浏览器复测。 |
+| R16 运行就绪 | 游客模式可独立启动；平台模式仅在数据库可连接且迁移版本匹配时就绪。 | scripts/start.ps1、platform_api/readiness.py | backend_test.py 与 mysql_platform_test.py。 |
+| R17 实体豆板适配 | 选择 29 × 29 单板、横拼、竖拼或四板，输出按前景比例限制在所选豆板内的格数和备料用色。 | engine、generation.worker、App | 豆板边界回归及浏览器导出宽高、色数与布局断言。 |
+
+复现命令见[测试手册](testing.md)。[平台浏览器验收](full-platform-testing.md)记录云端业务路径。

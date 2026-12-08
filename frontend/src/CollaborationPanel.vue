@@ -158,12 +158,15 @@ async function beginOfflineCopy() {
 <template>
   <section class="platform-panel panel">
     <h2>项目协作</h2>
+    <h3 v-if="invites.length">待处理邀请</h3>
     <div v-for="invite in invites" :key="invite.id" class="platform-tools">
       <span>{{ invite.name }} · {{ invite.role === "editor" ? "编辑" : "查看" }}</span>
       <button :disabled="busy" @click="work(async () => { await call('/invitations/' + invite.id + '/accept', {method:'POST'}); await refresh(); await selectProject(invite.projectId); })">接受邀请</button>
     </div>
+    <h3>协作项目</h3>
+    <p v-if="!projects.length && !busy && !status" class="platform-empty">同步账号项目后即可开启协作，也可以接受其他创作者的邀请。</p>
     <div class="platform-tools">
-      <button v-for="row in projects" :key="row.id" :disabled="busy" @click="work(() => selectProject(row.id))">{{ row.name }}</button>
+      <button v-for="row in projects" :aria-pressed="sharing?.id === row.id" :key="row.id" :disabled="busy" @click="work(() => selectProject(row.id))">{{ row.name }}</button>
     </div>
     <template v-if="sharing">
       <h3>{{ sharing.name }}</h3>

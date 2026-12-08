@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+import mimetypes
 import os
 import secrets
 import sys
@@ -19,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from PIL import Image, UnidentifiedImageError
 from image_store import ImageStore, ImageUnavailable
 from normalization import normalize_image, NORMALIZATION_VERSION
@@ -26,6 +28,7 @@ from pydantic import BaseModel, Field
 from ai_images import router as ai_router
 from platform_api.auth import User, optional_user, router as auth_router
 from platform_api.db import enabled as platform_enabled
+from platform_api.readiness import database_status
 from platform_api.projects import router as projects_router
 from platform_api.catalog import router as catalog_router
 from platform_api.inventory import router as inventory_router
@@ -47,6 +50,8 @@ APP_ID = 'beads-shadows'
 BACKEND_VERSION = '2026.11.17.1'
 FRONTEND_DIST = Path(os.environ.get('BEAD_FRONTEND_DIST') or ROOT.parent / 'frontend' / 'dist')
 lock = threading.Lock()
+# Decode one bounded upload at a time. Other requests can keep using the event loop.
+upload_slot = asyncio.Semaphore(1)
 encoded_image_id = None
 
 def invalidate_encoding(image_id):
@@ -93,7 +98,7 @@ def initialize_model():
         detail = f'传统分割降级模式；SAM 加载失败：{type(exc).__name__}: {exc}'
 
 initialize_model()
-app = FastAPI(title='拼豆 MVP 分割服务')
+app = FastAPI(title='豆影 · 拼豆设计平台', version=BACKEND_VERSION)
 app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(catalog_router)
@@ -136,7 +141,7 @@ async def production_api_prefix(request, call_next):
     if request.scope['path'].startswith('/api/'):
         request.scope['path'] = request.scope['path'][4:]
     response = await call_next(request)
-    if public_path.startswith('/api/') or public_path in ('/', '/index.html', '/build-info.json', '/health') or public_path.endswith('.html'):
+    if public_path.startswith('/api/') or public_path in ('/', '/index.html', '/build-info.json', '/health', '/ready') or public_path.endswith('.html'):
         response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -176,6 +181,14 @@ def health():
             'frontendAvailable': (FRONTEND_DIST / 'index.html').is_file(),
             'frontendBuild': frontend_build_info(), 'ready': True, 'mode': mode, 'device': device, 'detail': detail, 'platformEnabled': platform_enabled(), 'normalizationVersion': NORMALIZATION_VERSION, 'imageStore': {'maxImages':store.max_images,'maxBytes':store.max_bytes,'idleTtlSeconds':store.ttl_seconds}}
 
+@app.get('/ready')
+def readiness(response: Response):
+    status = database_status()
+    ready = status in ('ready', 'disabled')
+    if not ready:
+        response.status_code = 503
+    return {'ready': ready, 'database': status}
+
 def image_scope(request: Request, response: Response, user: User | None = Depends(optional_user)):
     if not platform_enabled():
         return None
@@ -196,9 +209,13 @@ async def upload_route(file: UploadFile = File(...), scope=Depends(image_scope))
     return await upload(file, scope)
 
 async def upload(file: UploadFile, scope=None):
-    contents = await file.read(MAX_BYTES + 1)
-    if len(contents) > MAX_BYTES:
-        raise HTTPException(413, '图片不得超过20MB')
+    async with upload_slot:
+        contents = await file.read(MAX_BYTES + 1)
+        if len(contents) > MAX_BYTES:
+            raise HTTPException(413, '图片不得超过20MB')
+        return await run_in_threadpool(decode_and_store, contents, scope)
+
+def decode_and_store(contents: bytes, scope):
     try:
         with Image.open(io.BytesIO(contents)) as source:
             if source.format not in ('JPEG', 'PNG'):
@@ -296,5 +313,7 @@ def segment(request: SegmentRequest, scope=None):
 
 dist=FRONTEND_DIST
 if dist.exists():
+    # Windows installations can lack a WebP MIME mapping. The offline shell verifies image types.
+    mimetypes.add_type('image/webp', '.webp')
     app.mount('/', StaticFiles(directory=dist, html=True), name='frontend')
 

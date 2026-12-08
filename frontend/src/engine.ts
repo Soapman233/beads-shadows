@@ -1,5 +1,5 @@
 import { getPalette, type PaletteDefinition } from "./palettes/catalog";
-import { GRID_WIDTHS, COLOR_LIMITS } from "./config";
+import { GRID_WIDTHS, COLOR_LIMITS, BOARDS, isBoardId, type BoardId, type GridTarget } from "./config";
 import { MARD_COLORS } from "./palettes/mard";
 import { refinePalette, REFINED_ALGORITHM } from "./refinement";
 export { REFINED_ALGORITHM } from "./refinement";
@@ -170,18 +170,14 @@ function dominantSample(
     }
   return result;
 }
-// V2 sampling deliberately retained for a controlled color-only comparison.
 // Nonzero alpha is a binary validity gate; opaque and partially transparent foreground have equal weight.
-export function sampleGrid(
+export function foregroundCrop(
   rgba: Uint8ClampedArray,
   w: number,
   h: number,
   mask: Uint8Array,
-  n: number,
-  sampling: SamplingMode = "mean",
-): SampleGrid {
-  if (!(GRID_WIDTHS as readonly number[]).includes(n)) throw Error("尺寸无效");
-  if (!["mean", "dominant"].includes(sampling)) throw Error("取色模式无效");
+  padded: boolean,
+): SampleGrid["crop"] {
   if (
     !Number.isInteger(w) ||
     !Number.isInteger(h) ||
@@ -204,18 +200,46 @@ export function sampleGrid(
         y1 = Math.max(y1, y);
       }
   if (x1 < 0) throw Error("没有可生成的前景，请修正选区");
-  const pad = Math.max(
+  const pad = padded ? Math.max(
     1,
     Math.round(Math.max(x1 - x0 + 1, y1 - y0 + 1) * 0.025),
-  );
+  ) : 0;
   x0 = Math.max(0, x0 - pad);
   y0 = Math.max(0, y0 - pad);
   x1 = Math.min(w, x1 + pad + 1);
   y1 = Math.min(h, y1 + pad + 1);
-  const gh = Math.round((n * (y1 - y0)) / (x1 - x0));
+  return [x0, y0, x1, y1];
+}
+class GridFitError extends Error {}
+export function sampleGrid(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+  mask: Uint8Array,
+  target: GridTarget,
+  sampling: SamplingMode = "mean",
+): SampleGrid {
+  if (typeof target === "number" ? !(GRID_WIDTHS as readonly number[]).includes(target) : !isBoardId(target))
+    throw Error("尺寸无效");
+  if (!["mean", "dominant"].includes(sampling)) throw Error("取色模式无效");
+  const [x0, y0, x1, y1] = foregroundCrop(rgba, w, h, mask, typeof target === "number");
+  const cropWidth = x1 - x0, cropHeight = y1 - y0;
+  let n: number, gh: number;
+  if (typeof target === "number") {
+    n = target;
+    gh = Math.round(n * cropHeight / cropWidth);
+  } else {
+    const board = BOARDS[target], scale = Math.min(board.width / cropWidth, board.height / cropHeight);
+    n = Math.max(1, Math.round(cropWidth * scale));
+    gh = Math.max(1, Math.round(cropHeight * scale));
+  }
   if (gh < 1 || gh > 128 || gh * n > 8192)
-    throw Error("主体比例过于狭长，请调整选区");
+    throw new GridFitError("主体比例过于狭长，请选择按豆板适配");
   const values: (number[] | null)[] = [];
+  // Remember weakly occupied cells only for a physical board. A fine diagonal
+  // can occupy less than 35% of every cell even when its full span is visible.
+  const thinCells: { index: number; coverage: number; sample: number[] }[] = [];
+  let peakCoverage = 0;
   for (let j = 0; j < gh; j++)
     for (let i = 0; i < n; i++) {
       const sx = Math.floor(x0 + (i * (x1 - x0)) / n),
@@ -238,15 +262,23 @@ export function sampleGrid(
             for (let c = 0; c < 3; c++) sum[c] += rgba[q * 4 + c];
           }
         }
-      values.push(
-        count / Math.max(1, (ex - sx) * (ey - sy)) >= 0.35
-          ? sampling === "dominant"
-            ? dominantSample(rgba, w, mask, sx, ex, sy, ey)
-            : sum.map((s) => s / count)
-          : null,
-      );
+      const coverage = count / ((ex - sx) * (ey - sy));
+      const strong = coverage >= 0.35;
+      peakCoverage = Math.max(peakCoverage, coverage);
+      let sample: number[] | null = null;
+      if (strong || (typeof target !== "number" && count && peakCoverage < 0.35)) {
+        sample = sampling === "dominant"
+          ? dominantSample(rgba, w, mask, sx, ex, sy, ey)
+          : sum.map((channel) => channel / count);
+        if (!strong) thinCells.push({ index: values.length, coverage, sample });
+      }
+      values.push(strong ? sample : null);
     }
-  if (!values.some((v) => v !== null)) throw Error("网格中没有有效前景");
+  if (peakCoverage < 0.35) {
+    for (const cell of thinCells)
+      if (cell.coverage >= peakCoverage / 2) values[cell.index] = cell.sample;
+  }
+  if (!values.some((v) => v !== null)) throw new GridFitError("网格中没有有效前景");
   return { width: n, height: gh, crop: [x0, y0, x1, y1], values };
 }
 function nearestIndex(
@@ -415,7 +447,7 @@ export function generatePattern(
   w: number,
   h: number,
   mask: Uint8Array,
-  n: number,
+  n: GridTarget,
   k: number,
   colors: Color[] = DEFAULT_PALETTE,
   sampling: SamplingMode = "mean",
@@ -439,7 +471,7 @@ export function generateRefinedPattern(
   w: number,
   h: number,
   mask: Uint8Array,
-  n: number,
+  n: GridTarget,
   k: number,
   colors: Color[] = DEFAULT_PALETTE,
   sampling: SamplingMode = "mean",
@@ -483,6 +515,30 @@ export function diagnoseRefinement(
     },
   };
 }
+export const STANDARD_CANDIDATES = [
+  { label: "更好拼", n: 32, k: 8 },
+  { label: "推荐", n: 48, k: 12 },
+  { label: "更细致", n: 64, k: 16 },
+] as const;
+
+export function generateSizedCandidate(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+  mask: Uint8Array,
+  n: GridTarget,
+  k: number,
+  colors: Color[],
+): { pattern: Pattern; board?: BoardId } {
+  try {
+    return { pattern: generatePattern(rgba, w, h, mask, n, k, colors) };
+  } catch (error) {
+    if (!(error instanceof GridFitError) || typeof n !== "number") throw error;
+    const board: BoardId = n === 32 ? "29x29" : "58x58";
+    return { board, pattern: generatePattern(rgba, w, h, mask, board, k, colors) };
+  }
+}
+
 export function generateCandidates(
   rgba: Uint8ClampedArray,
   w: number,
@@ -490,14 +546,10 @@ export function generateCandidates(
   mask: Uint8Array,
   colors: Color[] = DEFAULT_PALETTE,
 ) {
-  return [
-    { label: "更好拼", n: 32, k: 8 },
-    { label: "推荐", n: 48, k: 12 },
-    { label: "更细致", n: 64, k: 16 },
-  ].map(({ label, n, k }) => ({
-    label,
-    pattern: generatePattern(rgba, w, h, mask, n, k, colors),
-  }));
+  return STANDARD_CANDIDATES.map(({ label, n, k }) => {
+    const candidate = generateSizedCandidate(rgba, w, h, mask, n, k, colors);
+    return { label: candidate.board ? label + " · 豆板适配" : label, ...candidate };
+  });
 }
 export function patternError(grid: SampleGrid, pattern: Pattern) {
   const labs = new Map(

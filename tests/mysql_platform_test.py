@@ -128,7 +128,8 @@ class MySQLPlatformTest(unittest.TestCase):
             if self.server.poll() is not None:
                 break
             try:
-                Client(self.origin).request("GET", "/health")
+                readiness = Client(self.origin).request("GET", "/ready")
+                self.assertEqual(readiness, {"ready": True, "database": "ready"})
                 return
             except (URLError, TimeoutError):
                 time.sleep(0.2)
@@ -841,6 +842,30 @@ class MySQLPlatformTest(unittest.TestCase):
         prior_room = self.bob.request("GET", path)
         self.assertEqual((prior_room["status"], prior_room["pattern"]["width"]), ("committed", 2))
         self.assertEqual(prior_room["pattern"]["cells"], ["R1", "R1", "W1", None])
+
+    def test_board_tuning_survives_cloud_versions(self):
+        tuning = {"width": 48, "colors": 12}
+        first = self.save_fixture(project_fields={"tuning": tuning})
+        path = f"/projects/{first['id']}"
+        self.assertEqual(first["project"]["tuning"], tuning)
+        revision = first["revision"]
+        body = {"name": "豆板适配测试", "project": first["project"]}
+        for board in ("29x29", "58x29", "29x58", "58x58"):
+            with self.subTest(board=board):
+                body["project"]["tuning"] = {**tuning, "board": board}
+                saved = self.alice.request("PATCH", path, {**body, "expected_revision": revision})
+                revision = saved["revision"]
+                self.assertEqual(self.alice.request("GET", path)["project"]["tuning"], body["project"]["tuning"])
+
+        for invalid in ("", "29×29", "30x30", None, True, [], {}):
+            with self.subTest(invalid=invalid):
+                body["project"]["tuning"]["board"] = invalid
+                self.alice.request("PATCH", path, {**body, "expected_revision": revision}, 422)
+        latest = self.alice.request("GET", path)
+        self.assertEqual(latest["revision"], revision)
+        self.assertEqual(latest["project"]["tuning"]["board"], "58x58")
+        self.alice.request("POST", f"{path}/versions/{first['version']['id']}/restore", {"expected_revision": revision})
+        self.assertEqual(self.alice.request("GET", path)["project"]["tuning"], tuning)
 
     def test_private_assets_idempotent_import_conflict_and_restore(self):
         image_a = png("red")

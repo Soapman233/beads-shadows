@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { jsonRequest, platformApi, type AccountSession } from "./platformApi";
 
 type Card = { id: string; title: string; category: string; brand?: string; author: string; width: number; height: number; beadCount: number; colorCount: number; favoriteCount: number; };
@@ -19,7 +19,8 @@ const projectId = ref(""), title = ref(""), releaseCategory = ref("other"), allo
 const comments = ref<Comment[]>([]), commentText = ref(""), replyTo = ref<Comment>();
 const difficulty = ref<{ isolatedCount: number }>(), related = ref<Card[]>([]);
 const remixRequests = new Map<string, string>();
-const states: Record<string, string> = { pending: "待审核", published: "已发布", rejected: "已驳回", taken_down: "已下架", withdrawn: "已撤回" };
+const detailTitle = ref<HTMLElement>();
+const states: Record<string, string> = { pending: "待审核", published: "已发布", rejected: "已驳回", removed: "已下架", taken_down: "已下架", withdrawn: "已撤回" };
 async function work(action: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true; message.value = "";
@@ -46,7 +47,7 @@ async function refresh() {
 }
 onMounted(() => work(refresh));
 async function setMode(next: string) { mode.value = next; page.value = 1; await refresh(); }
-async function open(card: Card) {
+async function open(card: Card, focus = false) {
   const base = "/publications/" + card.id;
   const [item, score, suggestions, entries] = await Promise.all([
     call<Detail>(base), call<{ isolatedCount: number }>(base + "/difficulty"),
@@ -54,12 +55,16 @@ async function open(card: Card) {
   ]);
   detail.value = item; difficulty.value = score; related.value = suggestions.items; comments.value = entries.items;
   reason.value = ""; replyTo.value = undefined;
+  if (focus) {
+    await nextTick();
+    detailTitle.value?.focus();
+  }
 }
 async function remix(row: Detail) {
   const requestId = remixRequests.get(row.id) ?? crypto.randomUUID();
   remixRequests.set(row.id, requestId);
   await call("/publications/" + row.id + "/remix", jsonRequest("POST", { requestId }));
-  message.value = "已复制到我的项目";
+  message.value = "已复制到云项目";
 }
 async function comment() {
   if (!detail.value) return;
@@ -89,11 +94,15 @@ async function report(row: Detail) {
 <template>
   <section class="platform-panel panel">
     <h2>图纸库</h2>
-    <div class="platform-tools">
-      <button :disabled="busy" @click="work(() => setMode('browse'))">浏览</button>
-      <button :disabled="busy" @click="emit('template')">打开几何模板</button>
-      <button v-if="session.user" :disabled="busy" @click="work(() => setMode('favorites'))">收藏</button>
-      <button v-if="session.user" :disabled="busy" @click="work(() => setMode('mine'))">我的发布</button>
+    <div class="platform-tools platform-tabs">
+      <button :aria-pressed="mode === 'browse'" :disabled="busy" @click="work(() => setMode('browse'))">浏览</button>
+      <button v-if="session.user" :aria-pressed="mode === 'favorites'" :disabled="busy" @click="work(() => setMode('favorites'))">收藏</button>
+      <button v-if="session.user" :aria-pressed="mode === 'mine'" :disabled="busy" @click="work(() => setMode('mine'))">我的发布</button>
+    </div>
+    <div v-if="mode === 'browse'" class="library-template">
+      <span aria-hidden="true" class="template-diamond"></span>
+      <div><strong>几何菱形模板</strong><small>16 × 16 格 · 3 色</small></div>
+      <button :disabled="busy" @click="emit('template')">打开模板</button>
     </div>
     <form v-if="mode === 'browse'" class="platform-tools" @submit.prevent="work(async () => { page = 1; await refresh(); })">
       <input v-model="query" placeholder="标题" aria-label="搜索图纸" maxlength="80" />
@@ -108,13 +117,19 @@ async function report(row: Detail) {
       <button :disabled="busy">筛选</button>
     </form>
     <template v-if="mode !== 'mine'">
-      <p v-if="!cards.length && !busy">暂无作品</p>
-      <div v-for="card in cards" :key="card.id" class="platform-tools">
-        <strong>{{ card.title }}</strong><span>{{ card.author }} · {{ card.width }} × {{ card.height }} 格 · {{ card.beadCount }} 颗 · {{ card.colorCount }} 色</span>
-        <button :disabled="busy" @click="work(() => open(card))">查看</button>
+      <p v-if="busy && !cards.length" role="status">正在载入图纸…</p>
+      <p v-else-if="!cards.length && !message" class="platform-empty">{{ mode === "favorites" ? "还没有收藏。浏览作品后可在详情中收藏图纸。" : "当前条件下没有公开图纸，可调整筛选或打开几何模板。" }}</p>
+      <div class="library-grid" v-if="cards.length">
+        <button v-for="card in cards" :key="card.id" class="library-card" :disabled="busy" @click="work(() => open(card, true))">
+          <span class="library-thumbnail"><img :src="'/api/publications/' + encodeURIComponent(card.id) + '/preview'" loading="lazy" alt="" /></span>
+          <span class="library-caption">
+            <strong>{{ card.title }}</strong><small>{{ card.author }} · {{ card.width }} × {{ card.height }} 格</small>
+            <span>{{ card.beadCount }} 颗 · {{ card.colorCount }} 色</span>
+          </span>
+        </button>
       </div>
       <template v-if="detail">
-        <h3>{{ detail.title }}</h3>
+        <h3 ref="detailTitle" tabindex="-1">{{ detail.title }}</h3>
         <img class="public-preview" :src="detail.previewUrl" alt="公开图纸预览" />
         <p v-if="difficulty">{{ detail.beadCount }} 颗 · {{ detail.colorCount }} 色 · {{ difficulty.isolatedCount }} 个孤立色格</p>
         <div class="platform-tools">
@@ -128,9 +143,10 @@ async function report(row: Detail) {
         </form>
         <div v-if="related.length" class="platform-tools">
           <span>同类作品</span>
-          <button v-for="row in related" :key="row.id" :disabled="busy" @click="work(() => open(row))">{{ row.title }}</button>
+          <button v-for="row in related" :key="row.id" :disabled="busy" @click="work(() => open(row, true))">{{ row.title }}</button>
         </div>
         <h3>评论</h3>
+        <p v-if="!comments.length" class="platform-empty">还没有评论。</p>
         <div v-for="row in comments" :key="row.id" class="platform-tools">
           <strong>{{ row.author }}</strong><span>{{ row.text }}</span>
           <button v-if="session.user" :disabled="busy" @click="replyTo = row">回复</button>
@@ -147,7 +163,8 @@ async function report(row: Detail) {
       </template>
     </template>
     <template v-else>
-      <form class="platform-form" @submit.prevent="work(submit)">
+      <p v-if="!busy && !projects.length && !message" class="platform-empty">先在“云项目”同步图纸，即可选择版本并申请公开。</p>
+      <form v-if="projects.length" class="platform-form" @submit.prevent="work(submit)">
         <label>账号项目 <select v-model="projectId" required><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
         <label>作品标题 <input v-model="title" required maxlength="80" /></label>
         <label>分类 <select v-model="releaseCategory"><option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select></label>
@@ -175,4 +192,12 @@ async function report(row: Detail) {
 <style scoped>
 .platform-form .inline-label{display:inline}
 .public-preview{display:block;width:min(100%,360px);max-height:55vh;object-fit:contain;image-rendering:pixelated;background:#e9efeb;border-radius:8px}
+.library-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(185px,100%),1fr));gap:14px;margin:18px 0}
+.platform-panel .library-card{display:grid;text-align:left;overflow:hidden;border-radius:12px;padding:0;background:#fffdf7}
+.library-thumbnail{display:grid;place-items:center;height:154px;background-color:#f3f2e8;background-image:radial-gradient(#d1d5c8 .9px,transparent 1px);background-size:8px 8px}
+.library-thumbnail img{width:78%;height:80%;object-fit:contain;image-rendering:pixelated}
+.library-caption{display:grid;gap:4px;padding:14px}.library-caption strong{font-size:16px}.library-caption small,.library-caption>span{font-weight:400;color:#586b61}
+.library-template{display:flex;align-items:center;gap:16px;background:#f1f2e5;border:1px solid #d6ddc9;border-radius:11px;padding:16px 18px;margin-bottom:18px}
+.library-template div{display:grid;gap:3px}.library-template small{color:#586b61}.library-template button{margin-left:auto}
+.template-diamond{display:block;width:26px;height:26px;transform:rotate(45deg);border:4px solid #214a3a;background:linear-gradient(135deg,#efb75f 50%,#70ab87 50%);margin:0 7px}
 </style>

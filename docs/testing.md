@@ -1,5 +1,38 @@
 # 验证记录
 
+## 2026-12-08 服务与多用户业务复验
+
+在 Windows 上新建项目内 Python 3.12.9 虚拟环境，按 `backend/requirements.txt` 安装并通过 `pip check`。MySQL 8.4.8 的独立本机测试库已迁至 `20261124_structure_lease`。测试使用合成图纸与临时账号。
+
+| 范围 | 本次执行结果 |
+| --- | --- |
+| 图像和服务生命周期 | 7/7 通过。覆盖真实 GrabCut、透明度与 ICC 处理、图像缓存、上传并发和就绪状态。在一张图片解码占用工作线程时，事件循环可继续处理任务，后一张上传会等候解码名额再读入内存。 |
+| AI 接口契约 | 3/3 通过。关闭、同意、返回图片数量及来源校验使用本地替身。 |
+| MySQL 业务闭环 | 13/13 通过。四种豆板尺寸经云端版本保存与读回一致，七种无效输入均返回 422 且保留当前版本，旧版缺省豆板配置恢复成功。通过真实 HTTP 和 WebSocket 验证版本冲突、结构租约、私有资产、并发库存、制作发布、协作、模拟订单、账号恢复与会话隔离。每次 HTTP 服务启动均检查数据库迁移就绪。 |
+| 服务启动 | `scripts/start.ps1 -Cpu -Port 8784` 使用演示库自动构建并启动，`/`、`/api/auth/me`、`/api/ready` 均返回 200。游客模式预检输出 `disabled`，指向不可连接的数据库时预检报告 `unavailable` 并以非零退出。 |
+| 真实 SAM 2.1 Tiny | 单独复用本机模型环境与已有权重，执行 `tests/check_real_sam.py`。CPU 下 A→A→B→A 的 A 掩码逐像素一致，第二次 A 编码耗时为零。演示服务使用 GrabCut。 |
+
+**复现命令**（从仓库根目录运行）
+
+```powershell
+$beadPython = (Resolve-Path backend/.venv/Scripts/python.exe).Path
+& $beadPython -m unittest discover -s tests -p backend_test.py
+& $beadPython -m unittest discover -s tests -p ai_images_test.py
+```
+
+集成测试会写入合成业务数据，需要单独的本地 `beads_platform_test` 数据库。设置 `BEAD_DATABASE_URL` 为该测试库连接串后运行：
+
+```powershell
+Push-Location backend
+try {
+    & $beadPython -m alembic upgrade head
+    if ($LASTEXITCODE) { throw '测试库迁移失败' }
+} finally { Pop-Location }
+& $beadPython -m unittest discover -s tests -p mysql_platform_test.py -v
+```
+
+真实支付、真实云端生成计费、SMTP 投递与多机吞吐不在本轮测试范围。更多验收项目及历史记录见 [全功能测试](full-platform-testing.md)。
+
 ## 上一轮历史基线（2026-11-16）
 - 前端21项逻辑测试通过；含CIEDE2000作者已知值、导出覆盖和预算交换不变量。
 - 后端原3项主代理通过，新增A→A→B→A替身与真实GrabCut上传/错误检查由T隔离运行通过。合计5项；SAM替身不代表模型质量。
@@ -31,3 +64,19 @@
 ## 2026-11-17 后续定向复核
 
 独立发现的Worker代理传输、存储快照和约束草稿同步问题已修复。当前前端29/29通过，构建通过；新增generation.test.ts验证Vue响应式约束的原生消息克隆边界，storage.test.ts原用例扩充ID/box调用时快照。界面验收、来源及限制见 [PixelBeads参考研究](pixel-beads-reference.md)。无后端改动，本次没有重复SAM/后端测试或主动哈希核验。
+
+
+## 创作工作台浏览器回归
+
+2026-12-09 在 Windows 上完成生产构建与 45 项前端测试。真实 Chromium 使用本机完整平台完成下述流程，另以 Chrome 检查桌面与手机宽度下的工作台、项目档案、编辑及制作界面。
+
+运行生产构建并启动工作台后，在 `frontend` 目录运行以下命令。已有 Chromium 安装的机器可用环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定浏览器。
+
+```powershell
+npx.cmd playwright install chromium
+npm.cmd run test:studio -- http://127.0.0.1:8784
+```
+
+套件使用临时浏览器上下文。首页用例核对锦鲤色号高亮、筛选、与实际图纸一致的用量和跨标签续作，然后用“落日山径”验证保存和恢复单格制作进度，然后核对项目 JSON 的宽度及格数、PNG 文件头、材料 CSV 的色号，并打开打印视图。接下来复制项目、移入回收站并恢复，最后上传仓库几何图，通过真实服务和 Worker 生成三个方案；再选择 29 × 29 单板和 8 色上限，核对导出的网格尺寸与色数。在 390px 宽度切换大分块并检查页面溢出。改变分块大小或筛选视图应保留已有标记。最后切断浏览器网络，刷新首页并确认封面可以解码、精选模板可以在本机编辑。
+
+`npm.cmd test` 中的 `studio.test.ts` 单独验证每份模板可按项目规范解析，以及同项目跨标签事务、不同账号/项目/图纸间的制作进度隔离。

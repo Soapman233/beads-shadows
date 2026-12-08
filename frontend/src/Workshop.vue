@@ -15,7 +15,7 @@ const projectId = ref(""), blockSize = ref(29), color = ref(""), selected = ref<
 const status = ref(""), busy = ref(false);
 type Completion = { minutes: number; note: string; photoId: string | null };
 const minutes = ref(0), note = ref(""), photoId = ref<string | null>(null), photo = ref<string>();
-const percent = computed(() => detail.value ? Math.floor(detail.value.completedBeads * 100 / detail.value.beadCount) : 0);
+const percent = computed(() => detail.value?.beadCount ? Math.floor(detail.value.completedBeads * 100 / detail.value.beadCount) : 0);
 let request: { projectId: string; versionId: string; blockSize: number; requestId: string } | undefined;
 async function work(action: () => Promise<void>) {
   if (busy.value) return;
@@ -91,16 +91,20 @@ async function toggle() {
 <template>
   <section class="platform-panel panel">
     <h2>制作记录</h2>
-    <form class="platform-tools" @submit.prevent="work(start)">
+    <p v-if="!projects.length && !busy && !status" class="platform-empty">先在“云项目”同步一份图纸，即可选择板块大小并开始制作。</p>
+    <form v-if="projects.length" class="platform-tools" @submit.prevent="work(start)">
       <select v-model="projectId" aria-label="制作项目"><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select>
       <label>板块 <select v-model.number="blockSize"><option :value="16">16 格</option><option :value="29">29 格</option><option :value="32">32 格</option></select></label>
       <button class="primary" :disabled="busy || !projectId">开始制作</button>
     </form>
+    <h3 v-if="builds.length">制作清单</h3>
     <div class="platform-tools">
-      <button v-for="row in builds" :key="row.id" :disabled="busy" @click="work(() => open(row.id))">{{ row.name }} · {{ row.completedBeads }}/{{ row.beadCount }}</button>
+      <button v-for="row in builds" :aria-pressed="detail?.id === row.id" :key="row.id" :disabled="busy" @click="work(() => open(row.id))">{{ row.name }} · {{ row.completedBeads }}/{{ row.beadCount }}</button>
     </div>
     <template v-if="detail">
       <h3>{{ detail.name }} · {{ percent }}%</h3>
+      <progress class="platform-meter" :value="percent" max="100" aria-label="制作进度"></progress>
+      <p>已完成 {{ detail.completedBeads }} / {{ detail.beadCount }} 颗</p>
       <label>分色高亮 <select v-model="color"><option value="">全部色号</option><option v-for="c in detail.pattern.palette" :key="c.code">{{ c.code }}</option></select></label>
       <PatternPreview :pattern="detail.pattern" :highlight="color" :block-size="detail.blockSize" :selected="selected" />
       <div class="platform-tools">
