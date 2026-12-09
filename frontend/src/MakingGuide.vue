@@ -2,9 +2,12 @@
 import { computed, nextTick, watch, onMounted, onBeforeUnmount, ref } from "vue";
 import { ArrowLeft, ChevronLeft, ChevronRight, Check } from "@lucide/vue";
 import type { Pattern } from "./engine";
-import type { ProjectStorage } from "./storage";
+import type { ProjectStorage, SavedProject } from "./storage";
+import { chartSignatures, visibleMarks, type MakingQueue, type RemoteMarks } from "./makingProgress";
+import { jsonRequest, platformApi, type AccountSession } from "./platformApi";
 
-const props = defineProps<{ pattern: Pattern; projectId: string; storage: ProjectStorage }>();
+const props = defineProps<{ pattern: Pattern; projectId: string; storage: ProjectStorage;
+  session: AccountSession; cloud?: SavedProject["cloud"]; disconnected: boolean }>();
 defineEmits<{ close: [] }>();
 const board = ref(0), filter = ref(""), marked = ref(new Set<number>());
 const ready = ref(false), error = ref("");
@@ -45,29 +48,87 @@ async function moveFocus(event: KeyboardEvent, index: number) {
   grid.value?.querySelector<HTMLButtonElement>('[data-index="' + index + '"]')?.focus();
 }
 const pending = new Set<number>();
-let signature = "";
+const syncMessage = ref(""), retryNeeded = ref(false);
+const cloud = props.session.user && !props.cloud?.pending ? props.cloud : undefined;
+const signature = chartSignatures(props.pattern);
+let disposed = false, syncing = false, dirty = false;
+let poll: ReturnType<typeof setInterval> | undefined;
+const lifetime = new AbortController();
+function display(queue: MakingQueue) {
+  if (!disposed) marked.value = visibleMarks(queue);
+}
 async function read() {
   try {
-    if (!signature) {
-      const { width, height, cells, palette } = props.pattern;
-      const ordered = palette.map(c => [c.code,c.hex.toUpperCase()]).sort((a,b) => a[0].localeCompare(b[0], "en"));
-      const bytes = new TextEncoder().encode(JSON.stringify([width,height,cells,ordered]));
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      signature = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
-    }
-    marked.value = new Set(await props.storage.makingMarks(props.projectId, signature));
+    const { local } = await signature;
+    if (cloud) display(await props.storage.makingQueue(props.projectId, local, cloud.id, cloud.revision));
+    else marked.value = new Set(await props.storage.makingMarks(props.projectId, local));
     error.value = "";
     ready.value = true;
+    void sync();
   } catch { error.value = "无法读取本机制作进度，请重试。"; }
 }
-onMounted(() => { void read(); window.addEventListener("focus", read); });
-onBeforeUnmount(() => window.removeEventListener("focus", read));
+async function sync() {
+  if (!cloud || disposed) return;
+  if (props.disconnected || !navigator.onLine) {
+    syncMessage.value = "进度保存在本机，联网后同步。";
+    return;
+  }
+  if (syncing) { dirty = true; return; }
+  syncing = true;
+  retryNeeded.value = false;
+  try {
+    const { local, server } = await signature;
+    const path = "/projects/" + cloud.id + "/versions/" + cloud.revision + "/making-marks?signature=" + server;
+    const args = [props.projectId, local, cloud.id, cloud.revision] as const;
+    do {
+      dirty = false;
+      const queue = await props.storage.makingQueue(...args);
+      const batch = queue.pending.slice(0, 256);
+      syncMessage.value = "正在同步逐颗进度…";
+      const options = batch.length ? jsonRequest("PATCH", { device: queue.device, changes: batch }) : {};
+      const snapshot = await platformApi<RemoteMarks>(path, { ...options, signal: lifetime.signal }, props.session);
+      const merged = await props.storage.makingQueue(...args, { snapshot, acknowledged: batch.at(-1)?.sequence ?? 0 });
+      display(merged);
+      dirty ||= !!merged.pending.length;
+    } while (dirty && !disposed);
+    syncMessage.value = "已同步到账号 · 项目版本 " + cloud.revision;
+  } catch (cause) {
+    if (!disposed) {
+      syncMessage.value = "进度已保存在本机。" + (cause instanceof Error ? cause.message : "账号同步待重试");
+      retryNeeded.value = true;
+    }
+  } finally { syncing = false; }
+}
+function refreshVisible() { if (!document.hidden) void read(); }
+watch(() => props.disconnected, () => void sync());
+onMounted(() => {
+  void read();
+  window.addEventListener("focus", refreshVisible);
+  if (cloud) {
+    window.addEventListener("online", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
+    poll = setInterval(refreshVisible, 15000);
+  }
+});
+onBeforeUnmount(() => {
+  disposed = true; lifetime.abort();
+  clearInterval(poll);
+  window.removeEventListener("focus", refreshVisible);
+  window.removeEventListener("online", refreshVisible);
+  document.removeEventListener("visibilitychange", refreshVisible);
+});
 async function toggle(index: number) {
   if (!ready.value || pending.has(index) || !props.pattern.cells[index]) return;
   pending.add(index);
   try {
-    const marks = await props.storage.makingMarks(props.projectId, signature, { index, done: !marked.value.has(index) });
-    marked.value = new Set(marks);
+    const change = { index, done: !marked.value.has(index) };
+    const { local } = await signature;
+    if (cloud) {
+      display(await props.storage.makingQueue(props.projectId, local, cloud.id, cloud.revision, { placement: change }));
+      void sync();
+    } else {
+      marked.value = new Set(await props.storage.makingMarks(props.projectId, local, change));
+    }
     error.value = "";
   } catch { error.value = "此颗进度保存失败，请重试。"; }
   finally { pending.delete(index); }
@@ -83,7 +144,9 @@ const coord = (i:number) => (Math.floor(i / props.pattern.width)+1) + " 行 " + 
         <p>{{ marked.size === total && total ? '这张图纸已经拼完。' : '点选已放好的豆子，再点一次可撤回。' }}</p>
         <label>每块格数<select v-model.number="block"><option v-for="n in [16,29,32]" :key="n" :value="n">{{ n }} × {{ n }} 格</option></select></label>
         <label>按色号查看<select v-model="filter"><option value="">全部色号</option><option v-for="c in pattern.palette" :key="c.code" :value="c.code">{{ c.code }}</option></select></label>
-        <p>进度保存在本机，按项目和图纸版本分别记录。</p>
+        <p v-if="cloud" role="status">{{ syncMessage || "正在读取制作进度…" }}
+          <button v-if="retryNeeded" @click="sync">重试同步</button></p>
+        <p v-else>{{ session.user ? "进度保存在本机。同步当前项目后可跨设备续拼。" : "进度保存在当前浏览器，再次打开这张图纸可继续制作。" }}</p>
         <p v-if="error" role="alert">{{ error }} <button @click="read">重新读取</button></p>
       </aside>
       <div class="board-stage">

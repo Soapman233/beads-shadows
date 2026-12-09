@@ -5,6 +5,7 @@ import { featured, koiTemplate, starters } from "../frontend/src/studioTemplates
 import { stats } from "../frontend/src/engine";
 import { validateProject } from "../frontend/src/project";
 import { createProjectStorage } from "../frontend/src/storage";
+import { visibleMarks } from "../frontend/src/makingProgress";
 
 createRequire(new URL("../frontend/package.json", import.meta.url))("fake-indexeddb/auto");
 
@@ -53,4 +54,24 @@ test("making progress merges independent tabs and is isolated by chart, project 
   assert.deepEqual(await createProjectStorage("other-maker").makingMarks("project","original"), []);
   await first.makingMarks("project", "original", { index: 4, done: false });
   assert.deepEqual(await otherTab.makingMarks("project", "original"), [7]);
+});
+
+test("offline placements survive reopening, stale receipts and an undo in another tab", async () => {
+  const first = createProjectStorage("sync-maker"), next = createProjectStorage("sync-maker");
+  const target = ["local", "chart", "cloud", 1] as const;
+  await first.makingMarks("local", "chart", { index: 4, done: true });
+  const initial = await first.makingQueue(...target);
+  assert.deepEqual([...visibleMarks(initial)], [4]);
+  await first.makingQueue(...target, { placement: { index: 4, done: false } });
+  const reopened = await next.makingQueue(...target, { placement: { index: 7, done: true } });
+  assert.equal(reopened.device, initial.device);
+  assert.deepEqual([...visibleMarks(reopened)], [7]);
+  const oldAck = await first.makingQueue(...target, { snapshot: { marks: [4, 8], revision: 2 }, acknowledged: 1 });
+  assert.deepEqual([...visibleMarks(oldAck)].sort(), [7, 8]);
+  await next.makingQueue(...target, { snapshot: { marks: [7, 8], revision: 3 }, acknowledged: 3 });
+  const stale = await first.makingQueue(...target, { snapshot: { marks: [4], revision: 1 }, acknowledged: 1 });
+  assert.deepEqual(stale.pending, []);
+  assert.deepEqual([...visibleMarks(stale)], [7, 8]);
+  assert.deepEqual([...visibleMarks(await first.makingQueue("local", "chart", "cloud", 2))], []);
+  assert.deepEqual([...visibleMarks(await createProjectStorage("different-user").makingQueue(...target))], []);
 });

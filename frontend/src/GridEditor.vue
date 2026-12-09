@@ -3,6 +3,7 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
 import { Pencil, PaintBucket, Pipette, SquareDashed, Hand } from "@lucide/vue";
 import type { Pattern, GridSelection as Selection } from "./engine";
 import { floodFill, inBounds, mirrorSelection, wholeGrid, type GridPoint as Point } from "./gridEdits";
+import PieceCheck from "./PieceCheck.vue";
 const props = defineProps<{ pattern: Pattern; chosen: string | null }>();
 const emit = defineEmits<{
   stroke: [cells: (string | null)[]];
@@ -237,6 +238,23 @@ function clearSelection() {
   emit("selection", null);
   draw();
 }
+async function locatePiece(index: number) {
+  if (pointer !== undefined) return;
+  const point = { x: index % props.pattern.width, y: Math.floor(index / props.pattern.width) };
+  cursor.value = point;
+  zoom.value = Math.max(1.5, zoom.value);
+  await nextTick();
+  const el = stage.value, c = canvas.value;
+  if (!el || !c) return;
+  c.focus({ preventScroll: true });
+  keyboardCursor.value = true;
+  el.scrollIntoView({ block: "nearest" });
+  const rect = c.getBoundingClientRect(), frame = el.getBoundingClientRect();
+  el.scrollBy(
+    rect.left + (point.x + .5) * rect.width / props.pattern.width - frame.left - el.clientWidth / 2,
+    rect.top + (point.y + .5) * rect.height / props.pattern.height - frame.top - el.clientHeight / 2,
+  );
+}
 function fillAt(p: Point) {
   const cells = floodFill(props.pattern, p, props.chosen, bounds.value);
   if (cells !== props.pattern.cells) emit("stroke", cells);
@@ -412,6 +430,7 @@ onBeforeUnmount(() => { stageObserver?.disconnect(); end(); cancelAnimationFrame
     <details v-if="showLabels"><summary>标记图例 · {{ used.length }} 色</summary>
       <div class="legend"><span v-for="c in used" :key="c.code">{{ symbols.get(c.code) }} = {{ c.code }}</span><span>× = 空格</span></div>
     </details>
+    <PieceCheck :pattern="pattern" editable @locate="locatePiece" />
     <details><summary>画布操作</summary>
       <p>填充会替换上下左右相连的同色格。建立选区后，画笔和填充只修改选区内的格子。</p>
       <p>聚焦画布后，方向键定位，Enter 应用工具。按 V 后用 Enter 指定选区两个角。E 切换橡皮，Esc 清除选区。Ctrl / ⌘ + Z 撤销，加 Shift 重做。</p>

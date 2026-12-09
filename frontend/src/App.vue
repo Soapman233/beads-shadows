@@ -43,6 +43,7 @@ import RegionPicker from "./RegionPicker.vue";
 import PalettePanel from "./PalettePanel.vue";
 import PixelArtImport from "./PixelArtImport.vue";
 import LiveBeadPreview from "./LiveBeadPreview.vue";
+import PreviewMaterials from "./PreviewMaterials.vue";
 import { DATABASE_PALETTES, PALETTES, DEFAULT_PALETTE_ID, getPalette, isDatabasePalette, loadDatabasePalette } from "./palettes/catalog";
 import { BUILD_INFO } from "./buildInfo";
 import { platformApi, type AccountSession } from "./platformApi";
@@ -644,10 +645,15 @@ watch([previewEnabled, image, mask, maskUrl, paletteId, () => activePalette.valu
       previewGeneration.cancel();
     });
   }, { immediate: true });
-async function generateFromPreview() {
+async function comparePreviewPlans() {
   if (!image.value || uploading.value || processing.value || selectionDirty.value || maskStroke.value || generating.value) return;
   if (!mask.value) whole();
   await makeCandidates();
+}
+function useCurrentPreview(result = previewPattern.value) {
+  if (result && previewEnabled.value && previewReady.value && previewPattern.value) {
+    return choose(result, previewPattern.value);
+  }
 }
 function jumpToPreview() {
   previewPanel.value?.focus({ preventScroll: true });
@@ -1172,8 +1178,14 @@ async function detailCandidate() {
       error.value = (e as Error).message;
   }
 }
-async function choose(p: Pattern) {
+async function choose(p: Pattern, sourcePreview?: Pattern) {
+  const requestRevision = revision.value;
   if (pattern.value && !(await allowReplace())) return;
+  if (requestRevision !== revision.value) return;
+  if (sourcePreview) {
+    if (!previewEnabled.value || !previewReady.value || previewPattern.value !== sourcePreview) return;
+    if (!mask.value) whole();
+  }
   gridSelection.value = null;
   pattern.value = clone(p);
   locked.value = [];
@@ -1520,7 +1532,6 @@ defineExpose({ workspaceView, showHome, openDirectory, flushProject, currentSnap
         <button @click="useBuiltInPalette">改用内置 MARD</button>
       </template>
       <label v-if="session.user && isDatabasePalette(paletteId) && activePalette?.available"><input v-model="personalStock" type="checkbox" :disabled="disconnected && !personalStock" /> 仅用已有色号</label>
-      <span v-if="personalStock">用量请到材料页核对</span>
     </div>
     <ProjectList
       v-if="showProjects"
@@ -1549,7 +1560,7 @@ defineExpose({ workspaceView, showHome, openDirectory, flushProject, currentSnap
             (i === 1 && (!image || selectionDirty || processing || maskStroke || generating)) ||
             (i === 2 && !pattern)
           "
-          @click="i === 1 ? generateFromPreview() : go(i + 1)"
+          @click="i === 1 ? comparePreviewPlans() : go(i + 1)"
         >
           <small>0{{ i + 1 }}</small>{{ s }}
         </button>
@@ -1681,6 +1692,8 @@ defineExpose({ workspaceView, showHome, openDirectory, flushProject, currentSnap
               <span v-else>{{ BOARDS[selectedBoard].label }} · 平滑 · 最多 {{ advancedColors }} 色</span>
             </div>
             <LiveBeadPreview v-if="previewPattern" v-show="previewReady" :pattern="previewPattern" />
+            <PreviewMaterials v-if="previewPattern" v-show="previewReady" :pattern="previewPattern"
+              :session="session" :disconnected="disconnected" @adopt="useCurrentPreview" />
             <div v-if="!previewReady" class="preview-placeholder" role="status" aria-live="polite">
               <span class="preview-beads" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
               <p v-if="!image">导入图片后，在这里查看拼豆成品。</p>
@@ -1698,13 +1711,13 @@ defineExpose({ workspaceView, showHome, openDirectory, flushProject, currentSnap
             <summary>检查主体选区</summary>
             <div class="subject-preview checker"><canvas ref="subjectCanvas" aria-label="选区透明背景预览"></canvas></div>
           </details>
-          <button
-            class="primary generate"
-            :disabled="!image || selectionDirty || uploading || processing || generating || maskStroke"
-            @click="generateFromPreview"
-          >
-            生成图纸 <ArrowRight :size="15"/>
-          </button>
+          <div class="preview-actions">
+            <button class="primary" :disabled="!previewEnabled || !previewReady" @click="useCurrentPreview()">
+              使用当前方案 <ArrowRight :size="15"/>
+            </button>
+            <button :disabled="!image || selectionDirty || uploading || processing || generating || maskStroke"
+              @click="comparePreviewPlans">比较三个方案</button>
+          </div>
         </aside>
       </section>
       <section v-if="step === 2" class="panel">
@@ -1808,7 +1821,9 @@ defineExpose({ workspaceView, showHome, openDirectory, flushProject, currentSnap
           </button>
         </div>
       </section>
-      <MakingGuide v-if="step === 3 && pattern && making" :key="projectId" :pattern="pattern" :project-id="projectId" :storage="storage" @close="making = false"/>
+      <MakingGuide v-if="step === 3 && pattern && making" :key="[projectId,cloud?.id,cloud?.revision,cloud?.pending].join(':')"
+        :pattern="pattern" :project-id="projectId" :storage="storage" :session="session" :cloud="cloud"
+        :disconnected="disconnected" @close="making = false"/>
       <section v-if="step === 3 && pattern && !making" class="panel result">
         <div class="panel-heading">
           <h2>编辑图纸</h2>

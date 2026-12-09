@@ -33,6 +33,7 @@ from platform_api.projects import router as projects_router
 from platform_api.catalog import router as catalog_router
 from platform_api.inventory import router as inventory_router
 from platform_api.builds import router as builds_router
+from platform_api.making import router as making_router
 from platform_api.publications import router as publications_router
 from platform_api.ai_jobs import router as jobs_router, run_one as run_ai_job
 from platform_api.extensions import router as extensions_router
@@ -104,6 +105,7 @@ app.include_router(projects_router)
 app.include_router(catalog_router)
 app.include_router(inventory_router)
 app.include_router(builds_router)
+app.include_router(making_router)
 app.include_router(publications_router)
 app.include_router(extensions_router)
 app.include_router(social_router)

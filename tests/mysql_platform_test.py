@@ -235,6 +235,22 @@ class MySQLPlatformTest(unittest.TestCase):
         actions = {row["action"] for row in logs if row["targetId"] == self.alice_user["id"]}
         self.assertEqual(actions, {"user.frozen", "user.active"})
 
+    @unittest.skipUnless(os.environ.get("BEAD_BROWSER_TEST") == "1", "requires frontend build and Playwright Chromium")
+    def test_preview_stock_browser_shortage_and_replacement(self):
+        admin = self.create_admin()
+        series = admin.request("POST", "/admin/palettes", {
+            "brand": f"Stock preview {uuid4().hex[:8]}", "series": "Standard", "sizeMm": 5}, 201)
+        version = admin.request("POST", f"/admin/palettes/{series['id']}/versions", {
+            "version": "v1", "source": "https://example.test/stock-preview", "licenseStatus": "internal",
+            "csv": "code,hex\nR1,#FF0000\nR2,#F01111\nW1,#FFFFFF\n"}, 201)["id"]
+        admin.request("POST", f"/admin/palette-versions/{version}/publish")
+        self.alice.request("POST", "/inventory/import", {
+            "versionId": version, "requestId": uuid4().hex, "csv": "code,quantity\nR1,30\nR2,10000\n"}, 201)
+        subprocess.run(["node", "tests/preview-materials.browser.mjs"], input=json.dumps({
+            "origin": self.origin, "username": self.username, "password": self.password, "version": version,
+            "image": base64.b64encode(png("red")).decode("ascii")}),
+            cwd=Path(__file__).resolve().parents[1], check=True, text=True, timeout=120)
+
     def test_inventory_atomic_import_concurrent_issue_and_versioned_shortage(self):
         admin = self.create_admin()
         original = {"brand": f"Stock {uuid4().hex[:8]}", "series": "Standard", "sizeMm": 5}
@@ -293,6 +309,45 @@ class MySQLPlatformTest(unittest.TestCase):
                           by_code["W1"]["shortage"], by_code["W1"]["estimatedCost"]), (2, 3, 1, 2, "0.50"))
         self.assertIsNone(by_code["R1"]["estimatedCost"])
         self.assertEqual(self.alice.request("GET", "/inventory")[0]["quantity"], 1)
+
+    def test_bead_placements_merge_devices_and_reject_stale_retries(self):
+        import hashlib
+        project = self.save_fixture()
+        data = [2, 2, ["W1", "R1", "W1", None], [["R1", "#FF0000"], ["W1", "#FFFFFF"]]]
+        signature = hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
+        path = f"/projects/{project['id']}/versions/1/making-marks?signature={signature}"
+        phone = Client(self.origin)
+        phone.login(self.username, self.password)
+        self.assertEqual(phone.request("GET", path), {"revision": 0, "marks": []})
+        left = {"device": str(uuid4()), "changes": [{"index": 0, "done": True, "sequence": 1}]}
+        right = {"device": str(uuid4()), "changes": [{"index": 1, "done": True, "sequence": 1}]}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = [pool.submit(device.request, "PATCH", path, payload)
+                         for device, payload in ((self.alice, left), (phone, right))]
+            for future in responses:
+                future.result()
+        self.assertEqual(self.alice.request("GET", path)["marks"], [0, 1])
+        undo = {**right, "changes": [{"index": 0, "done": False, "sequence": 2}]}
+        self.assertEqual(phone.request("PATCH", path, undo)["marks"], [1])
+        # A timed-out desktop request can arrive again after the phone's undo.
+        self.assertEqual(self.alice.request("PATCH", path, left)["marks"], [1])
+        self.alice.request("PATCH", path, {**left, "changes": [{"index": 3, "done": True, "sequence": 2}]}, 422)
+        self.bob.request("GET", path, status=404)
+        self.bob.request("PATCH", path, left, 404)
+        self.alice.request("PATCH", path.replace(signature, "0" * 64), left, 409)
+        self.alice.request("PATCH", f"/projects/{project['id']}", {
+            "name": "下一版", "expected_revision": 1, "project": project["project"]})
+        self.assertEqual(self.alice.request("GET", path.replace("versions/1", "versions/2"))["marks"], [])
+        self.assertEqual(phone.request("GET", path)["marks"], [1])
+
+    @unittest.skipUnless(os.environ.get("BEAD_BROWSER_TEST") == "1", "requires frontend build and Playwright Chromium")
+    def test_bead_placements_two_browsers_offline_resume(self):
+        self.save_fixture({"width": 8, "height": 4, "cells": ["W1"] * 32,
+                           "palette": [{"code": "W1", "hex": "#FFFFFF"}], "colorLimit": 1},
+                          project_fields={"step": 3})
+        subprocess.run(["node", "tests/mysql_making.browser.mjs"], input=json.dumps({
+            "origin": self.origin, "username": self.username, "password": self.password}),
+            cwd=Path(__file__).resolve().parents[1], check=True, text=True, timeout=120)
 
     def test_workshop_weighted_progress_and_moderated_publications(self):
         admin = self.create_admin()

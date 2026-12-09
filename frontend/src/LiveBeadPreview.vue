@@ -3,6 +3,7 @@ import { computed, ref, toRaw, watch, watchEffect } from "vue";
 import { Grid2X2, Image as ImageIcon, ZoomIn, ZoomOut } from "@lucide/vue";
 import { stats, type Pattern } from "./engine";
 import { drawBeadChart, drawBeadScene } from "./beadScene";
+import PieceCheck from "./PieceCheck.vue";
 
 const props = defineProps<{ pattern: Pattern }>();
 const chart = ref(false), zoomed = ref(false), selected = ref("");
@@ -58,6 +59,7 @@ watchEffect(() => {
       </button>
     </div>
     <p v-if="chart && selected" role="status" class="proof-highlight">{{ selected }} · {{ inventory.counts[selected] }} 颗</p>
+    <PieceCheck :pattern="pattern"/>
   </figure>
 </template>
 <style scoped>

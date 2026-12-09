@@ -1,4 +1,5 @@
 import { validateProject, type Project } from "./project";
+import type { MakingQueue, Placement, RemoteMarks } from "./makingProgress";
 export type SavedProject = {
   id: string;
   name: string;
@@ -243,7 +244,40 @@ export function createProjectStorage(suffix = "") {
       };
     });
   }
-  return { storeDraft, readDraft, saveProject, listProjects, loadProject, migrateDraft, getActiveProject, setActiveProject, makingMarks };
+  function makingQueue(id: string, chart: string, cloudId: string, revision: number,
+    update?: { placement: Placement } | { snapshot: RemoteMarks; acknowledged: number }) {
+    const key = ["making-cloud", cloudId, revision, chart];
+    const imported = ["making-imported", id, chart];
+    return transaction<MakingQueue>(["resources"], "readwrite", (t, set) => {
+      const store = t.objectStore("resources");
+      const lookup = store.get(key);
+      lookup.onsuccess = () => {
+        if (lookup.result) apply(lookup.result, false);
+        else {
+          const legacy = store.get(["making", id, chart]), claimed = store.get(imported);
+          claimed.onsuccess = () => {
+            const marks: number[] = claimed.result ? [] : legacy.result ?? [];
+            const pending = marks.map((index, i) => ({ index, done: true, sequence: i + 1 }));
+            store.put(true, imported);
+            apply({ device: crypto.randomUUID(), sequence: marks.length, pending, remote: { marks: [], revision: 0 } }, true);
+          };
+        }
+      };
+      function apply(queue: MakingQueue, created: boolean) {
+        if (update && "placement" in update) {
+          const p = update.placement;
+          queue.pending = queue.pending.filter(change => change.index !== p.index);
+          queue.pending.push({ ...p, sequence: ++queue.sequence });
+        } else if (update && "snapshot" in update) {
+          if (update.snapshot.revision >= queue.remote.revision) queue.remote = update.snapshot;
+          queue.pending = queue.pending.filter(change => change.sequence > update.acknowledged);
+        }
+        if (created || update) store.put(queue, key);
+        set(queue);
+      }
+    });
+  }
+  return { storeDraft, readDraft, saveProject, listProjects, loadProject, migrateDraft, getActiveProject, setActiveProject, makingMarks, makingQueue };
 }
 export type ProjectStorage = ReturnType<typeof createProjectStorage>;
 export const { storeDraft, readDraft, saveProject, listProjects, loadProject, migrateDraft, getActiveProject, setActiveProject } = createProjectStorage();

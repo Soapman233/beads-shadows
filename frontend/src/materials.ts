@@ -4,6 +4,10 @@ function csv(v: unknown) {
   if (/^[\s]*[=+@-]/.test(s)) s = "'" + s;
   return '"' + s.replaceAll('"', '""') + '"';
 }
+export function withReserve(quantity: number, percent: number) {
+  const extra = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+  return Math.ceil(quantity * (100 + extra) / 100);
+}
 export function materialsCSV(p: Pattern, extra = 0, name = "图纸") {
   const { counts, total } = stats(p.cells);
   return (
@@ -33,14 +37,7 @@ export function materialsCSV(p: Pattern, extra = 0, name = "图纸") {
           c.code,
           c.hex,
           counts[c.code],
-          Math.ceil(
-            counts[c.code] *
-              (1 +
-                (Number.isFinite(extra)
-                  ? Math.max(0, Math.min(100, extra))
-                  : 0) /
-                  100),
-          ),
+          withReserve(counts[c.code], extra),
         ]),
     ]
       .map((r) => r.map(csv).join(","))
