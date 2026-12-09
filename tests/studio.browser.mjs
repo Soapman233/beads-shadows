@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { verifyConnectivity } from "./connectivity.browser.mjs";
 const { chromium } = createRequire(new URL("../frontend/package.json", import.meta.url))("playwright");
 
 const origin = process.argv[2] || "http://127.0.0.1:8765";
@@ -170,7 +171,13 @@ try {
   await liveColor.click();
   assert.equal(await liveChart.evaluate(canvas => canvas.toDataURL()), fullChart);
 
-  await button("生成图纸").click();
+  await button("使用当前方案").click();
+  await page.getByRole("heading", {name:"编辑图纸", exact:true}).waitFor();
+  const adopted = JSON.parse(await download("备份项目"));
+  assert.ok(adopted.mask, "直接采用预览应保留可编辑的选区");
+  await page.locator(".steps button").filter({hasText:"图片与主体"}).click();
+  await productPreview.waitFor();
+  await button("比较三个方案").click();
   const choices = page.locator(".candidate");
   await choices.first().waitFor();
   assert.equal(await choices.count(), 3);
@@ -178,6 +185,7 @@ try {
   await page.getByRole("heading", {name:"编辑图纸", exact:true}).waitFor();
   assert.equal(await page.getByRole("dialog", {name:"替换当前修改"}).isVisible(), false);
   const recommended = JSON.parse(await download("备份项目")).pattern;
+  assert.deepEqual(recommended, adopted.pattern, "直接采用的预览与对应比较方案应完全一致");
   assert.deepEqual([recommended.width, recommended.height], [columns, rows]);
   const palette = new Map(recommended.palette.map(c => [c.code, c.hex.toLowerCase()]));
   assert.deepEqual(previewCells, recommended.cells.map(code => code ? palette.get(code) : null));
@@ -213,6 +221,7 @@ try {
   await button("编辑锦鲤模板").click();
   await page.getByRole("heading", {name:"丹游锦鲤",exact:true}).waitFor();
   assert.deepEqual(errors, []);
+  await verifyConnectivity(browser, origin);
   console.log("通过：首页预览与色号高亮、模板筛选、跨标签页续作、编辑与导出、项目恢复、图片生成与移动端布局。");
 } finally {
   await browser.close();

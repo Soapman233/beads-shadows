@@ -32,6 +32,7 @@ erDiagram
     assets |o--o{ project_versions : supplies_source
     assets |o--o{ project_versions : supplies_mask
     project_versions ||--o{ builds : pins
+    project_versions ||--o| version_making_progress : tracks_beads
     project_versions ||--o{ publications : pins
     builds ||--o{ build_blocks : tracks
     palettes ||--o{ palette_versions : publishes

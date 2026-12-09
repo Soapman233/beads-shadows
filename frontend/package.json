@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc --noEmit && vite build",
     "test": "tsx --test ../tests/*.test.ts",
-    "test:studio": "node ../tests/studio.browser.mjs"
+    "test:studio": "tsx ../experiments/prepare-mandarin-kit.ts --test-fixtures && node ../tests/studio.browser.mjs"
   },
   "dependencies": {
     "@lucide/vue": "^1.89.0",
