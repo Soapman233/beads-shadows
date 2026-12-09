@@ -1,7 +1,7 @@
-import { GRID_WIDTHS, COLOR_LIMITS } from "./config";
+import { GRID_WIDTHS, COLOR_LIMITS, isBoardId, type BoardId } from "./config";
 import { validateConstraints, type Constraints } from "./constraints";
 import { stats, type Pattern } from "./engine";
-import { getPalette } from "./palettes/catalog";
+import { getPalette, isDatabasePalette } from "./palettes/catalog";
 export type Project = {
   schemaVersion: 2;
   normalization?: string;
@@ -17,7 +17,7 @@ export type Project = {
   pitch: number;
   selectionMode: string;
   selectionDirty: boolean;
-  tuning?: { width: number; colors: number };
+  tuning?: { width: number; colors: number; board?: BoardId };
 };
 const fail = () => {
   throw Error("项目格式无效或超过限制");
@@ -27,7 +27,7 @@ export function validateProject(raw: any): Project {
     throw Error("不支持的项目版本");
   const p = raw.schemaVersion === 1 ? raw : raw.pattern;
   for (const id of [raw.paletteId, p?.paletteId])
-    if (id !== undefined && (typeof id !== "string" || !getPalette(id)?.available)) fail();
+    if (id !== undefined && (typeof id !== "string" || (!getPalette(id) && !isDatabasePalette(id)))) fail();
   let pattern: Pattern | undefined;
   if (p) {
     if (
@@ -105,7 +105,7 @@ export function validateProject(raw: any): Project {
       pattern.paletteInfo = info;
     }
     if (p.constraints !== undefined)
-      pattern.constraints = validateConstraints(p.constraints, p.colorLimit, getPalette(p.paletteId ?? "legacy-mard220")?.colors);
+      pattern.constraints = validateConstraints(p.constraints, p.colorLimit, constraintColors(p.paletteId, p.constraints));
     if (p.algorithm !== undefined) {
       if (typeof p.algorithm !== "string" || p.algorithm.length > 100) fail();
       pattern.algorithm = p.algorithm;
@@ -168,7 +168,8 @@ export function validateProject(raw: any): Project {
   if (
     raw.tuning &&
     (!(GRID_WIDTHS as readonly number[]).includes(raw.tuning.width) ||
-      !(COLOR_LIMITS as readonly number[]).includes(raw.tuning.colors))
+      !(COLOR_LIMITS as readonly number[]).includes(raw.tuning.colors) ||
+      (raw.tuning.board !== undefined && !isBoardId(raw.tuning.board)))
   )
     fail();
   return {
@@ -179,7 +180,7 @@ export function validateProject(raw: any): Project {
           constraints: validateConstraints(
             raw.constraints,
             raw.tuning?.colors ?? 32,
-            getPalette(raw.paletteId ?? p?.paletteId ?? "legacy-mard220")?.colors,
+            constraintColors(raw.paletteId ?? p?.paletteId, raw.constraints),
           ),
         }
       : {}),
@@ -197,11 +198,25 @@ export function validateProject(raw: any): Project {
     selectionMode: raw.selectionMode === "object" ? "object" : "whole",
     selectionDirty: !!raw.selectionDirty,
     ...(raw.tuning
-      ? { tuning: { width: raw.tuning.width, colors: raw.tuning.colors } }
+      ? { tuning: { width: raw.tuning.width, colors: raw.tuning.colors, ...(raw.tuning.board ? { board: raw.tuning.board } : {}) } }
       : {}),
   };
 }
 export function parseProject(text: string) {
   if (text.length > 50_000_000) throw Error("项目文件过大");
-  return validateProject(JSON.parse(text));
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch { throw Error("无法读取 JSON，请选择由豆影导出的项目文件"); }
+  return validateProject(value);
+}
+
+function constraintColors(id: string | undefined, constraints: unknown) {
+  const colors = getPalette(id ?? "legacy-mard220")?.colors;
+  if (colors || !isDatabasePalette(id)) return colors;
+  // Keep constraints in offline snapshots. The full catalogue is required for generation.
+  const required = (constraints as { required?: unknown } | null)?.required;
+  return Array.isArray(required)
+    ? required.filter((c): c is string => typeof c === "string" && c.length > 0 && c.length <= 40)
+      .map(code => ({ code, hex: "#000000" }))
+    : [];
 }

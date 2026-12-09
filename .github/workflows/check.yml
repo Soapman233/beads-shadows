@@ -18,6 +18,23 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r backend/requirements.txt
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Exercise the production studio in Chromium
+        env:
+          BEAD_DISABLE_SAM: '1'
+        run: |
+          python -m uvicorn app:app --app-dir backend --host 127.0.0.1 --port 8765 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 1 --fail --silent --show-error http://127.0.0.1:8765/api/ready
+          npm --prefix frontend run test:studio -- http://127.0.0.1:8765
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -29,3 +46,40 @@ jobs:
       - run: python -m unittest discover -s tests -p backend_test.py
         env:
           BEAD_DISABLE_SAM: '1'
+  mysql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+          MYSQL_DATABASE: beads_platform_test
+          MYSQL_USER: studio_ci
+          MYSQL_PASSWORD: ci_only
+        ports:
+          - 13306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      BEAD_DATABASE_URL: mysql+pymysql://studio_ci:ci_only@127.0.0.1:13306/beads_platform_test
+      BEAD_BROWSER_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && npm run build && npx playwright install --with-deps chromium
+        working-directory: frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r backend/requirements.txt
+      - run: python -m alembic upgrade head
+        working-directory: backend
+      - run: python -m unittest discover -s tests -p mysql_platform_test.py

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>导入豆影 · 服务设置</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <header><span class="bead" aria-hidden="true"></span><b>豆影</b><small>BEAD STUDIO</small></header>
+    <section>
+      <h1>图片导入设置</h1>
+      <p>在网页图片上右键选择「导入豆影」，再前往工作台确认。</p>
+      <form>
+        <label for="target">工作台服务地址</label>
+        <input id="target" type="url" inputmode="url" required maxlength="240" placeholder="http://127.0.0.1:8765">
+        <button>保存地址</button>
+      </form>
+      <p role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <script src="options.js" type="module"></script>
+</body>
+</html>
