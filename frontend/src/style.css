@@ -71,11 +71,12 @@ button svg,label svg {flex-shrink:0}
 .tools button,.grid-tools button,.export button,.color-row button {font-size:12px}
 .selection-toggle {display:block;font-size:12px;padding:0 18px 10px;color:var(--muted)}
 .image-stage,.subject-preview,.grid-scroll {background-color:#e9eee7;background-image:radial-gradient(#a8b8a6 1px,transparent 1px);background-size:12px 12px}
-.image-stage {height:clamp(250px,43vh,500px);display:grid;place-items:center;overflow:hidden;margin:0 16px 16px;border-radius:9px}
+.image-stage,.subject-preview {display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);place-items:center}
+.image-stage {height:clamp(250px,43vh,500px);overflow:hidden;margin:0 16px 16px;border-radius:9px}
 .image-stage canvas {max-width:100%;max-height:100%;width:auto;height:auto;touch-action:none;cursor:crosshair}
 .settings {align-self:start}
 .settings-help {margin:15px 16px 0}
-.subject-preview {height:170px;display:grid;place-items:center;margin:14px 16px;border:1px solid var(--line);border-radius:9px}
+.subject-preview {height:170px;margin:14px 16px;border:1px solid var(--line);border-radius:9px}
 .checker {background:repeating-conic-gradient(#e8ebe1 0% 25%,#fafbf6 0% 50%) 50%/14px 14px}
 .subject-preview canvas {max-width:100%;max-height:100%;object-fit:contain}
 .generate {margin:0 16px 16px;width:calc(100% - 32px)}

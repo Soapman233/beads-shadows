@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { verifyConnectivity } from "./connectivity.browser.mjs";
+import { verifyLargePreviews } from "./large-preview.browser.mjs";
 const { chromium } = createRequire(new URL("../frontend/package.json", import.meta.url))("playwright");
 
 const origin = process.argv[2] || "http://127.0.0.1:8765";
@@ -222,6 +223,7 @@ try {
   await page.getByRole("heading", {name:"丹游锦鲤",exact:true}).waitFor();
   assert.deepEqual(errors, []);
   await verifyConnectivity(browser, origin);
+  await verifyLargePreviews(browser, origin);
   console.log("通过：首页预览与色号高亮、模板筛选、跨标签页续作、编辑与导出、项目恢复、图片生成与移动端布局。");
 } finally {
   await browser.close();
